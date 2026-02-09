@@ -18,3 +18,21 @@ LoadPackages(update_packages = TRUE)
 if (length(result$cran_failed) > 0) {
   cat("Some packages failed to install\n")
 }
+
+
+
+##### IMPORT DATA #####
+
+# Process data
+microglia <- ProcessCellprofilerData(
+  soma_file = "/Users/vatsaljariwala/Documents/Funding_MicroFace_V2/Human_trail_1331/Datasheet/#1331_Soma_Iba.txt",
+  cell_file = "/Users/vatsaljariwala/Documents/Funding_MicroFace_V2/Human_trail_1331/Datasheet/#1331_Cell_Iba.txt"
+)
+
+# Check structure
+str(microglia, max.level = 2)
+
+
+# Get PCA data with metadata at the beginning
+pca_data <- GetPCAData(microglia)
+
