@@ -1,8 +1,4 @@
 
-
-
-
-
 # 1. Basic usage with defaults
 LoadPackages()
 
@@ -34,10 +30,24 @@ microglia <- ProcessCellprofilerData(
   cell_file = "/Users/vatsaljariwala/Documents/Warsaw_Project/Datasheet/ALL_5_BagSub_V2_Cell_Iba.txt"
 )
 
+
+
+
 # Check structure
 str(microglia, max.level = 2)
 
 
 # Get PCA data with metadata at the beginning
 pca_data <- GetPCAData(microglia)
+
+
+
+# Test with your data
+microglia_2 <- ProcessCPDataMergeCol(
+  soma_file = "/Users/vatsaljariwala/Documents/Vienna_Project/datasheet/All_Soma_Iba.csv",
+  cell_file = "/Users/vatsaljariwala/Documents/Vienna_Project/datasheet/All_Cell_Iba.csv",
+  merge_cols_soma = c("ImageNumber", "ObjectNumber"),
+  merge_cols_cell = c("ImageNumber", "Parent_Soma_Iba"),
+  verbose = TRUE
+)
 
