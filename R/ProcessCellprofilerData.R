@@ -6,12 +6,14 @@
 #'
 #' @param soma_file Path to the soma measurements file from CellProfiler
 #' @param cell_file Path to the cell measurements file from CellProfiler
-#' @param metadata Optional: List, data.frame, or path to file with additional metadata.
-#'                Can also be a character vector of column names from the data to use as metadata.
+#' @param metadata Optional: Additional metadata to add. Can be:
+#'                - Data frame or list with metadata (must have same number of rows)
+#'                - Path to a file with metadata
+#'                - Character vector of column names from existing data to use as metadata
 #' @param id_columns Vector of column names used for merging soma and cell data.
 #'                  Default: c("ImageNumber", "ObjectNumber", "FileName_OG_Iba")
 #' @param remove_patterns Vector of patterns to remove from column names. Default removes
-#'                       "AreaShape_", "Intensity_", "Location_", "Neighbors_"
+#'                       "PathName", "CenterMass", "Edge"
 #' @param keep_coordinates Logical. Keep X/Y coordinates in metadata? Default: TRUE
 #' @param coordinate_cols Vector of column names to treat as spatial coordinates.
 #'                       Default: c("Center_X_soma.1", "Center_Y_soma.1")
@@ -27,7 +29,7 @@
 #'   \item{object}{Main object with separated components:
 #'     \itemize{
 #'       \item{metadata}{Data frame of metadata (coordinates, IDs, user metadata)}
-#'       \item{data}{Data frame of feature measurements}
+#'       \item{data}{Data frame of feature measurements (no metadata)}
 #'       \item{computed_features}{Data frame of derived metrics}
 #'       \item{assay}{Matrix format of data for PCA/analysis}
 #'       \item{feature_info}{Information about each feature}
@@ -46,23 +48,22 @@
 #'   cell_file = "path/to/cell.txt"
 #' )
 #'
-#' # With custom metadata
-#' custom_meta <- data.frame(
-#'   SampleID = unique(microglia$object$metadata$ImageNumber),
-#'   Condition = c("Control", "Treatment"),
+#' # Add metadata from a data frame
+#' sample_metadata <- data.frame(
+#'   ImageNumber = unique(microglia$object$metadata$ImageNumber_cell),
+#'   Condition = rep(c("Control", "Treatment"), length.out = nrow(microglia$object$metadata)),
 #'   Batch = "Batch1"
 #' )
 #'
-#' microglia2 <- ProcessCellprofilerData(
-#'   soma_file = "soma.txt",
-#'   cell_file = "cell.txt",
-#'   metadata = custom_meta
-#' )
+#' microglia <- AddMetaData(microglia, sample_metadata, by = "ImageNumber_cell")
 #'
 #' # Access components
-#' head(microglia$object$metadata)
-#' head(microglia$object$data)
-#' head(microglia$object$computed_features)
+#' head(microglia$object$metadata)  # All metadata including coordinates
+#' head(microglia$object$data)       # Only feature data (no metadata)
+#' head(microglia$object$computed_features)  # Computed morphological features
+#'
+#' # Get PCA-ready data
+#' pca_data <- GetPCAData(microglia)
 #' }
 ProcessCellprofilerData <- function(soma_file,
                                       cell_file,
@@ -288,7 +289,15 @@ ProcessCellprofilerData <- function(soma_file,
   # 7. CREATE MICROFACEV2 OBJECT ----------------------------------------------
   log_msg("Step 7/7: Creating MicroFaceV2 object...")
 
-  # Extract metadata columns (IDs, coordinates, user metadata)
+  # FIRST: Identify all columns containing "Number" (case-insensitive)
+  number_cols <- grep("Number", colnames(result$filtered_data),
+                      ignore.case = TRUE, value = TRUE)
+
+  # Also identify FileName columns
+  file_cols <- grep("FileName", colnames(result$filtered_data),
+                    ignore.case = TRUE, value = TRUE)
+
+  # Extract metadata columns (IDs, coordinates, and any columns with "Number")
   metadata_cols <- c()
 
   # Add ID columns (with both suffixes)
@@ -309,9 +318,8 @@ ProcessCellprofilerData <- function(soma_file,
     metadata_cols <- c(metadata_cols, existing_coords)
   }
 
-  # Remove FileName columns from data
-  file_cols <- grep("FileName", colnames(result$filtered_data), value = TRUE)
-  metadata_cols <- c(metadata_cols, file_cols)
+  # Add all columns containing "Number" to metadata
+  metadata_cols <- unique(c(metadata_cols, number_cols, file_cols))
 
   # Create metadata dataframe
   result$object$metadata <- result$filtered_data[, metadata_cols, drop = FALSE]
@@ -331,10 +339,19 @@ ProcessCellprofilerData <- function(soma_file,
     assay_data <- as.matrix(result$object$data[, numeric_cols, drop = FALSE])
     # Remove columns with zero variance
     col_var <- apply(assay_data, 2, var, na.rm = TRUE)
-    assay_data <- assay_data[, col_var > 0, drop = FALSE]
+    keep_vars <- col_var > 0 & !is.na(col_var)
+    assay_data <- assay_data[, keep_vars, drop = FALSE]
 
-    # Scale the data (centered and scaled)
-    result$object$assay <- scale(assay_data)
+    if (ncol(assay_data) > 0) {
+      # Scale the data (centered and scaled)
+      result$object$assay <- scale(assay_data)
+    } else {
+      result$object$assay <- matrix(nrow = nrow(assay_data), ncol = 0)
+      warning("No numeric columns with variance > 0 found for assay matrix")
+    }
+  } else {
+    result$object$assay <- matrix(nrow = nrow(result$object$data), ncol = 0)
+    warning("No numeric columns found for assay matrix")
   }
 
   # Create feature information
@@ -347,47 +364,30 @@ ProcessCellprofilerData <- function(soma_file,
     stringsAsFactors = FALSE
   )
 
-  # 8. ADD USER METADATA ------------------------------------------------------
+  # 8. ADD USER METADATA IF PROVIDED ------------------------------------------
   if (!is.null(metadata)) {
     log_msg("Adding user metadata...")
 
-    # Handle different metadata input types
-    if (is.character(metadata) && length(metadata) == 1 && file.exists(metadata)) {
-      # Metadata from file
-      user_meta <- readr::read_delim(metadata, delim = "\t", trim_ws = TRUE)
-    } else if (is.character(metadata) && all(metadata %in% colnames(result$object$metadata))) {
-      # Metadata from existing columns
-      user_meta <- result$object$metadata[, metadata, drop = FALSE]
-    } else if (is.data.frame(metadata) || is.list(metadata)) {
-      # Direct metadata dataframe/list
-      user_meta <- as.data.frame(metadata)
-    } else {
-      warning("Metadata format not recognized. Skipping user metadata.")
-      user_meta <- NULL
-    }
-
-    if (!is.null(user_meta)) {
-      # Merge with existing metadata
-      # Try to find a common column for merging
-      common_cols <- intersect(colnames(result$object$metadata), colnames(user_meta))
-      if (length(common_cols) > 0) {
-        result$object$metadata <- merge(result$object$metadata, user_meta,
-                                        by = common_cols, all.x = TRUE)
-      } else {
-        # If no common columns, assume row order matches
-        if (nrow(user_meta) == nrow(result$object$metadata)) {
-          result$object$metadata <- cbind(result$object$metadata, user_meta)
-        } else {
-          warning("Metadata dimensions don't match. Metadata not added.")
-        }
+    # Handle metadata provided as column names
+    if (is.character(metadata) && all(metadata %in% colnames(result$object$data))) {
+      # Move specified columns from data to metadata
+      cols_to_move <- intersect(metadata, colnames(result$object$data))
+      if (length(cols_to_move) > 0) {
+        result$object$metadata <- cbind(result$object$metadata,
+                                        result$object$data[, cols_to_move, drop = FALSE])
+        result$object$data <- result$object$data[, !colnames(result$object$data) %in% cols_to_move, drop = FALSE]
+        log_msg(sprintf("  Moved %d columns from data to metadata: %s",
+                        length(cols_to_move), paste(cols_to_move, collapse = ", ")))
       }
     }
   }
 
   # 9. REORDER METADATA COLUMNS -----------------------------------------------
   # Put character columns first, then coordinates, then numeric metadata
-  char_cols <- names(result$object$metadata)[sapply(result$object$metadata, is.character)]
-  coord_cols <- grep("Center|X|Y|Z", names(result$object$metadata), value = TRUE, ignore.case = TRUE)
+  char_cols <- names(result$object$metadata)[sapply(result$object$metadata,
+                                                    function(x) is.character(x) || is.factor(x))]
+  coord_cols <- grep("Center|X|Y|Z", names(result$object$metadata),
+                     value = TRUE, ignore.case = TRUE)
   num_cols <- names(result$object$metadata)[sapply(result$object$metadata, is.numeric)]
   num_cols <- setdiff(num_cols, coord_cols)
 
@@ -396,7 +396,7 @@ ProcessCellprofilerData <- function(soma_file,
   coord_cols <- unique(coord_cols)
   num_cols <- unique(num_cols)
 
-  # Create new order
+  # Create new order: character columns first, then coordinates, then numeric
   new_order <- c(char_cols, coord_cols, num_cols)
   # Keep only columns that actually exist
   new_order <- new_order[new_order %in% colnames(result$object$metadata)]
@@ -409,6 +409,7 @@ ProcessCellprofilerData <- function(soma_file,
   log_msg(sprintf("  Total cells: %d", nrow(result$object$metadata)))
   log_msg(sprintf("  Metadata columns: %d", ncol(result$object$metadata)))
   log_msg(sprintf("  Feature columns: %d", ncol(result$object$data)))
+  log_msg(sprintf("  Number-containing columns moved to metadata: %d", length(number_cols)))
   if (!is.null(result$object$computed_features)) {
     log_msg(sprintf("  Computed features: %d", ncol(result$object$computed_features)))
   }
@@ -421,39 +422,117 @@ ProcessCellprofilerData <- function(soma_file,
 
 #' Add Metadata to MicroFaceV2 Object
 #'
-#' @description Add or update metadata in a MicroFaceV2 object
+#' @description Add additional metadata to an existing MicroFaceV2 object. This function
+#' allows you to add sample-level information, experimental conditions, batch information,
+#' or any other annotations to your microglia data.
 #'
-#' @param microface_obj A MicroFaceV2 object created by ProcessCellprofilerData
-#' @param metadata Data frame, list, or path to file with metadata
-#' @param by Column name to merge by. If NULL, assumes row order matches
+#' @param microface_obj A MicroFaceV2 object created by \code{ProcessCellprofilerData}
+#' @param metadata Data to add as metadata. Can be:
+#'   \itemize{
+#'     \item{A data frame or list with metadata (must have matching rows or merge column)}
+#'     \item{A path to a tab-delimited file containing metadata}
+#'     \item{A character vector of column names from the existing data to move to metadata}
+#'   }
+#' @param by Column name to merge by. If NULL and metadata is a data frame with matching
+#'   row count, assumes row order matches. If metadata is column names, this parameter
+#'   is ignored.
 #' @param verbose Logical. Print messages? Default: TRUE
 #'
-#' @return Updated MicroFaceV2 object
+#' @return Updated MicroFaceV2 object with added metadata
 #' @export
-add_metadata <- function(microface_obj, metadata, by = NULL, verbose = TRUE) {
+#'
+#' @examples
+#' \dontrun{
+#' # Example 1: Add metadata from a data frame by matching ImageNumber
+#' sample_info <- data.frame(
+#'   ImageNumber_cell = c(1, 2, 3),
+#'   Condition = c("Control", "Treatment", "Control"),
+#'   Timepoint = c("24h", "24h", "48h")
+#' )
+#' microglia <- AddMetaData(microglia, sample_info, by = "ImageNumber_cell")
+#'
+#' # Example 2: Add metadata from a file
+#' microglia <- AddMetaData(microglia, "sample_metadata.txt", by = "SampleID")
+#'
+#' # Example 3: Move specific columns from data to metadata
+#' microglia <- AddMetaData(microglia, c("Area_cell", "Perimeter_cell"))
+#' }
+AddMetaData <- function(microface_obj, metadata, by = NULL, verbose = TRUE) {
   if (!inherits(microface_obj, "MicroFaceV2")) {
     stop("Input must be a MicroFaceV2 object")
   }
 
-  # Handle different metadata input types
-  if (is.character(metadata) && length(metadata) == 1 && file.exists(metadata)) {
-    metadata_df <- readr::read_delim(metadata, delim = "\t", trim_ws = TRUE)
-  } else if (is.data.frame(metadata)) {
-    metadata_df <- metadata
-  } else if (is.list(metadata)) {
-    metadata_df <- as.data.frame(metadata, stringsAsFactors = FALSE)
-  } else {
-    stop("metadata must be a data.frame, list, or path to a file")
+  log_msg <- function(...) {
+    if (verbose) message(paste0("[MicroFaceV2] ", ...))
   }
 
-  # Merge metadata
+  # CASE 1: Metadata is column names to move from data to metadata
+  if (is.character(metadata) && !file.exists(metadata) &&
+      all(metadata %in% colnames(microface_obj$object$data))) {
+
+    cols_to_move <- intersect(metadata, colnames(microface_obj$object$data))
+
+    if (length(cols_to_move) == 0) {
+      warning("None of the specified columns found in data")
+      return(microface_obj)
+    }
+
+    log_msg(sprintf("Moving %d columns from data to metadata", length(cols_to_move)))
+
+    # Move columns from data to metadata
+    microface_obj$object$metadata <- cbind(
+      microface_obj$object$metadata,
+      microface_obj$object$data[, cols_to_move, drop = FALSE]
+    )
+
+    # Remove from data
+    microface_obj$object$data <- microface_obj$object$data[
+      , !colnames(microface_obj$object$data) %in% cols_to_move,
+      drop = FALSE
+    ]
+
+    # Update assay if needed
+    if (!is.null(microface_obj$object$assay)) {
+      # Remove moved columns from assay
+      assay_cols <- colnames(microface_obj$object$assay)
+      cols_to_keep <- setdiff(assay_cols, cols_to_move)
+      if (length(cols_to_keep) > 0) {
+        microface_obj$object$assay <- microface_obj$object$assay[, cols_to_keep, drop = FALSE]
+      }
+    }
+
+    log_msg(sprintf("Moved columns: %s", paste(cols_to_move, collapse = ", ")))
+
+    return(microface_obj)
+  }
+
+  # CASE 2: Metadata is a file path
+  if (is.character(metadata) && length(metadata) == 1 && file.exists(metadata)) {
+    log_msg(sprintf("Reading metadata from file: %s", metadata))
+    tryCatch({
+      metadata_df <- readr::read_delim(metadata, delim = "\t", trim_ws = TRUE)
+    }, error = function(e) {
+      stop(sprintf("Error reading metadata file: %s", e$message))
+    })
+  }
+  # CASE 3: Metadata is a data frame or list
+  else if (is.data.frame(metadata) || is.list(metadata)) {
+    metadata_df <- as.data.frame(metadata, stringsAsFactors = FALSE)
+  } else {
+    stop("metadata must be a data.frame, list, path to a file, or vector of column names")
+  }
+
+  # Merge the metadata
   if (is.null(by)) {
-    # Assume row order matches
+    # Merge by row order
     if (nrow(metadata_df) == nrow(microface_obj$object$metadata)) {
       microface_obj$object$metadata <- cbind(microface_obj$object$metadata, metadata_df)
+      log_msg(sprintf("Added %d metadata columns by row order", ncol(metadata_df)))
     } else {
-      stop(sprintf("Row count mismatch: metadata has %d rows, object has %d rows",
-                   nrow(metadata_df), nrow(microface_obj$object$metadata)))
+      stop(sprintf(
+        "Row count mismatch: metadata has %d rows, object has %d rows. Use 'by' parameter to specify merge column.",
+        nrow(metadata_df), nrow(microface_obj$object$metadata)
+      ))
     }
   } else {
     # Merge by specified column
@@ -464,14 +543,23 @@ add_metadata <- function(microface_obj, metadata, by = NULL, verbose = TRUE) {
       stop(sprintf("Column '%s' not found in new metadata", by))
     }
 
-    microface_obj$object$metadata <- merge(microface_obj$object$metadata,
-                                           metadata_df,
-                                           by = by,
-                                           all.x = TRUE)
-  }
+    # Perform merge
+    original_rows <- nrow(microface_obj$object$metadata)
+    microface_obj$object$metadata <- merge(
+      microface_obj$object$metadata,
+      metadata_df,
+      by = by,
+      all.x = TRUE
+    )
 
-  if (verbose) {
-    message(sprintf("Added %d metadata columns", ncol(metadata_df)))
+    if (nrow(microface_obj$object$metadata) != original_rows) {
+      warning("Merge changed the number of rows. Some cells may have been added or removed.")
+    }
+
+    log_msg(sprintf(
+      "Merged metadata by column '%s'. Added %d new columns.",
+      by, ncol(metadata_df) - 1
+    ))
   }
 
   return(microface_obj)
@@ -479,15 +567,17 @@ add_metadata <- function(microface_obj, metadata, by = NULL, verbose = TRUE) {
 
 #' Extract PCA-ready Data from MicroFaceV2 Object
 #'
-#' @description Extract a data frame suitable for PCA analysis
+#' @description Extract a data frame suitable for PCA analysis. This function
+#' combines the assay matrix (scaled numeric features) with selected metadata
+#' columns, putting metadata columns first for easy visualization.
 #'
 #' @param microface_obj A MicroFaceV2 object
 #' @param include_metadata Logical. Include metadata columns? Default: TRUE
-#' @param include_coordinates Logical. Include coordinate columns? Default: TRUE
+#' @param include_coordinates Logical. Include spatial coordinate columns? Default: TRUE
 #' @param include_computed Logical. Include computed features? Default: TRUE
-#' @param scale_data Logical. Scale numeric data? Default: FALSE (assumes already scaled in assay)
+#' @param scale_data Logical. Scale numeric data? Default: FALSE (assumes assay is already scaled)
 #'
-#' @return Data frame ready for PCA analysis
+#' @return Data frame ready for PCA analysis with metadata columns first
 #' @export
 GetPCAData <- function(microface_obj,
                          include_metadata = TRUE,
@@ -500,7 +590,11 @@ GetPCAData <- function(microface_obj,
   }
 
   # Start with assay data (already scaled)
-  pca_data <- as.data.frame(microface_obj$object$assay)
+  if (ncol(microface_obj$object$assay) > 0) {
+    pca_data <- as.data.frame(microface_obj$object$assay)
+  } else {
+    pca_data <- data.frame(row.names = 1:nrow(microface_obj$object$metadata))
+  }
 
   # Add computed features if requested
   if (include_computed && !is.null(microface_obj$object$computed_features)) {
@@ -514,8 +608,8 @@ GetPCAData <- function(microface_obj,
 
   # Add metadata if requested
   if (include_metadata) {
-    # Get character and factor columns from metadata
     meta_to_add <- microface_obj$object$metadata
+
     if (!include_coordinates) {
       # Remove coordinate columns
       coord_pattern <- "Center|X|Y|Z"
@@ -528,7 +622,8 @@ GetPCAData <- function(microface_obj,
     # Only add if there are columns left
     if (ncol(meta_to_add) > 0) {
       # Put character columns first
-      char_cols <- names(meta_to_add)[sapply(meta_to_add, function(x) is.character(x) || is.factor(x))]
+      char_cols <- names(meta_to_add)[sapply(meta_to_add,
+                                             function(x) is.character(x) || is.factor(x))]
       num_cols <- setdiff(colnames(meta_to_add), char_cols)
 
       ordered_meta <- meta_to_add[, c(char_cols, num_cols), drop = FALSE]
@@ -549,21 +644,53 @@ print.MicroFaceV2 <- function(x, ...) {
   cat("MicroFaceV2 Object\n")
   cat("==================\n")
   cat(sprintf("Cells: %d\n", nrow(x$object$metadata)))
-  cat(sprintf("Metadata variables: %d\n", ncol(x$object$metadata)))
-  cat(sprintf("Features: %d\n", ncol(x$object$data)))
+  cat(sprintf("Metadata columns: %d (IDs, coordinates, annotations)\n", ncol(x$object$metadata)))
+  cat(sprintf("Feature columns: %d (morphological measurements)\n", ncol(x$object$data)))
   if (!is.null(x$object$computed_features)) {
-    cat(sprintf("Computed features: %d\n", ncol(x$object$computed_features)))
+    cat(sprintf("Computed features: %d (RI, ratios, etc.)\n", ncol(x$object$computed_features)))
   }
-  cat(sprintf("Spatial coordinates: %s\n", paste(x$parameters$coordinate_cols, collapse = ", ")))
-  cat("\nMetadata columns:\n")
+  if (!is.null(x$object$assay)) {
+    cat(sprintf("Assay matrix: %d cells × %d scaled features\n",
+                nrow(x$object$assay), ncol(x$object$assay)))
+  }
+  cat("\nUse AddMetaData() to add sample information, conditions, etc.\n")
+  cat("Use GetPCAData() to get data ready for PCA analysis.\n")
+  cat("\nFirst few metadata columns:\n")
   print(head(colnames(x$object$metadata), 10))
   if (length(colnames(x$object$metadata)) > 10) {
     cat(sprintf("... and %d more\n", length(colnames(x$object$metadata)) - 10))
   }
-  cat("\nFeature columns (first 10):\n")
+  cat("\nFirst few feature columns:\n")
   print(head(colnames(x$object$data), 10))
   if (length(colnames(x$object$data)) > 10) {
     cat(sprintf("... and %d more\n", length(colnames(x$object$data)) - 10))
   }
 }
 
+#' Quick View of MicroFaceV2 Object Structure
+#'
+#' @param microface_obj MicroFaceV2 object
+#' @export
+summary.MicroFaceV2 <- function(microface_obj) {
+  cat("MicroFaceV2 Object Summary\n")
+  cat("=========================\n")
+  cat(sprintf("Total cells: %d\n", nrow(microface_obj$object$metadata)))
+  cat(sprintf("Total features: %d\n", ncol(microface_obj$object$data)))
+  cat("\nColumn Types in Metadata:\n")
+
+  meta_types <- table(sapply(microface_obj$object$metadata, class))
+  for (type in names(meta_types)) {
+    cat(sprintf("  %s: %d columns\n", type, meta_types[type]))
+  }
+
+  cat("\nColumn Types in Feature Data:\n")
+  data_types <- table(sapply(microface_obj$object$data, class))
+  for (type in names(data_types)) {
+    cat(sprintf("  %s: %d columns\n", type, data_types[type]))
+  }
+
+  if (!is.null(microface_obj$object$computed_features)) {
+    cat(sprintf("\nComputed Features (%d):\n", ncol(microface_obj$object$computed_features)))
+    print(colnames(microface_obj$object$computed_features))
+  }
+}

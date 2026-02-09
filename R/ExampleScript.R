@@ -25,8 +25,8 @@ if (length(result$cran_failed) > 0) {
 
 # Process data
 microglia <- ProcessCellprofilerData(
-  soma_file = "/Users/vatsaljariwala/Documents/Funding_MicroFace_V2/Human_trail_1331/Datasheet/#1331_Soma_Iba.txt",
-  cell_file = "/Users/vatsaljariwala/Documents/Funding_MicroFace_V2/Human_trail_1331/Datasheet/#1331_Cell_Iba.txt"
+  soma_file = "/Users/vatsaljariwala/Documents/Warsaw_Project/Datasheet/ALL_5_BagSub_V2_Soma_Iba.txt",
+  cell_file = "/Users/vatsaljariwala/Documents/Warsaw_Project/Datasheet/ALL_5_BagSub_V2_Cell_Iba.txt"
 )
 
 # Check structure
