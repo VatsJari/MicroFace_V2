@@ -39,8 +39,8 @@ microglia <- ApplyUMAP(microglia)
 microglia <- ApplyTSNE(microglia)
 
 # 4. Visualize
-PlotReductions(microglia, reduction = "umap", color_by = "Center_X_soma.1")+
-PlotReductions(microglia, reduction = "pca", color_by = "Center_X_soma.1", palette = "viridis")+
+PlotReductions(microglia, reduction = "umap", color_by = "RI")+coord_fixed()
+PlotReductions(microglia, reduction = "pca", color_by = "Center_X_soma.1", palette = "viridis")
 PlotReductions(microglia, reduction = "tsne",color_by = "Center_X_soma.1", palette = "viridis")
 
 
