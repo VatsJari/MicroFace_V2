@@ -11,7 +11,7 @@
 if (!require("devtools")) install.packages("devtools")
 
 # Install MicroFaceV2
-devtools::install_github("yourusername/MicroFaceV2")
+devtools::install_github("VatsJari/MicroFace_V2")
 ```
 
 ### Option 2: Install from Local Source
