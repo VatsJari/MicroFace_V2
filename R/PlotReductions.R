@@ -6,12 +6,15 @@
 #' contains multiple variables, creates a faceted plot showing each variable in
 #' a separate panel.
 #'
+#' This function works with any metadata column, including cluster assignments
+#' from \code{\link{ClusterCells}} (e.g., "gmm_cluster", "kmeans_cluster").
+#'
 #' @param microface_obj A MicroFaceV2 object
 #' @param reduction Which reduction to plot. Options: "pca", "umap", "tsne".
 #'   Default: "umap"
 #' @param color_by Column name(s) to color points by. Can be:
 #'   \itemize{
-#'     \item{Single column name (e.g., "Condition", "RI")}
+#'     \item{Single column name (e.g., "Condition", "RI", "gmm_cluster")}
 #'     \item{Vector of column names (e.g., c("Cyto_Area", "RI")) - creates faceted plot}
 #'   }
 #'   If NULL, points are not colored. Default: NULL
@@ -25,12 +28,13 @@
 #' @param alpha Point transparency (0-1). Default: 0.7
 #' @param shape_by Column name to shape points by. Points will have different
 #'   shapes based on this categorical variable. Default: NULL
-#' @param label Logical. Add labels to the plot? Default: FALSE
+#' @param label Logical. Add centroid labels to the plot? Only works for
+#'   categorical variables. Default: FALSE
 #' @param label_size Label size. Default: 4
 #' @param palette Color palette to use. Can be:
 #'   \itemize{
 #'     \item{Character vector of colors}
-#'     \item{Name of RColorBrewer palette}
+#'     \item{Name of RColorBrewer palette (e.g., "Set1", "Dark2")}
 #'     \item{"viridis", "magma", "plasma", "inferno", "cividis" for viridis palettes}
 #'   }
 #' @param plot_title Plot title. If NULL, automatically generated. Default: NULL
@@ -50,20 +54,18 @@
 #' # Single variable coloring
 #' PlotReductions(microglia, reduction = "umap", color_by = "Condition")
 #'
+#' # Visualize GMM clustering results
+#' PlotReductions(microglia, reduction = "umap", color_by = "gmm_cluster",
+#'                pt_size = 1.5, label = TRUE)
+#'
+#' # Show classification uncertainty
+#' PlotReductions(microglia, reduction = "umap", color_by = "gmm_uncertainty",
+#'                palette = "viridis", pt_size = 1.5)
+#'
 #' # Multiple variables (faceted plot)
 #' PlotReductions(microglia, reduction = "tsne",
-#'                color_by = c("Cyto_Area", "RI"))
-#'
-#' # Size points by variable
-#' PlotReductions(microglia, reduction = "pca",
-#'                color_by = "Condition",
-#'                size_by = "Area_cell")
-#'
-#' # Multiple aesthetics
-#' PlotReductions(microglia, reduction = "umap",
-#'                color_by = "RI",
-#'                size_by = "Area_cell",
-#'                shape_by = "Condition")
+#'                color_by = c("Cyto_Area", "RI", "gmm_cluster"),
+#'                pt_size = 1.2, facet_ncol = 2)
 #' }
 PlotReductions <- function(microface_obj,
                            reduction = "umap",
@@ -362,9 +364,14 @@ create_single_reduction_plot <- function(plot_data,
   # Apply scales based on aesthetics
   p <- apply_reduction_scales(p, color_by, size_by, shape_by, size_range, palette, plot_data)
 
-  # Add labels if requested
-  if (label && !is.null(color_by) && is_reduction_categorical(plot_data[[color_by]])) {
-    p <- add_reduction_labels(p, plot_data, x_component, y_component, color_by, label_size)
+  # Add labels if requested - only for categorical variables
+  if (label && !is.null(color_by)) {
+    # Check if the color_by column exists and is categorical
+    if (color_by %in% colnames(plot_data)) {
+      if (is.factor(plot_data[[color_by]]) || is.character(plot_data[[color_by]])) {
+        p <- add_reduction_labels(p, plot_data, x_component, y_component, color_by, label_size)
+      }
+    }
   }
 
   # Add title and theme
@@ -385,7 +392,7 @@ is_reduction_categorical <- function(x) {
 apply_reduction_scales <- function(p, color_by, size_by, shape_by, size_range, palette, plot_data) {
 
   # Color scale
-  if (!is.null(color_by)) {
+  if (!is.null(color_by) && color_by %in% colnames(plot_data)) {
     color_data <- plot_data[[color_by]]
     is_numeric_color <- is.numeric(color_data)
 
@@ -415,7 +422,7 @@ apply_reduction_scales <- function(p, color_by, size_by, shape_by, size_range, p
       if (!is.null(palette)) {
         if (length(palette) == 1 && requireNamespace("RColorBrewer", quietly = TRUE) &&
             palette %in% rownames(RColorBrewer::brewer.pal.info)) {
-          n_colors <- length(unique(color_data))
+          n_colors <- length(unique(na.omit(color_data)))
           max_colors <- RColorBrewer::brewer.pal.info[palette, "maxcolors"]
           if (n_colors <= max_colors) {
             p <- p + ggplot2::scale_color_brewer(palette = palette)
@@ -425,7 +432,7 @@ apply_reduction_scales <- function(p, color_by, size_by, shape_by, size_range, p
             p <- p + ggplot2::scale_color_discrete()
           }
         } else if (is.character(palette)) {
-          if (length(palette) >= length(unique(color_data))) {
+          if (length(palette) >= length(unique(na.omit(color_data)))) {
             p <- p + ggplot2::scale_color_manual(values = palette)
           } else {
             warning("Not enough colors in palette. Using default.")
@@ -452,32 +459,74 @@ apply_reduction_scales <- function(p, color_by, size_by, shape_by, size_range, p
   return(p)
 }
 
-#' Helper function to add labels to reduction plot
+#' Helper function to add labels to reduction plot (FIXED)
 #' @noRd
 add_reduction_labels <- function(p, plot_data, x_component, y_component, color_by, label_size) {
-  if (requireNamespace("ggrepel", quietly = TRUE)) {
-    # Calculate centroids for each group
-    centroids <- tryCatch({
-      aggregate(plot_data[, c(x_component, y_component)],
-                by = list(group = plot_data[[color_by]]),
-                FUN = mean)
-    }, error = function(e) {
-      warning("Could not calculate centroids for labels: ", e$message)
+  if (!requireNamespace("ggrepel", quietly = TRUE)) {
+    warning("Package 'ggrepel' not installed. Labels will not be added.")
+    return(p)
+  }
+
+  # Check if color_by column exists
+  if (!color_by %in% colnames(plot_data)) {
+    warning(sprintf("Column '%s' not found for labeling", color_by))
+    return(p)
+  }
+
+  # Check if color_by is categorical
+  if (!is.factor(plot_data[[color_by]]) && !is.character(plot_data[[color_by]])) {
+    # For continuous variables, don't add labels
+    return(p)
+  }
+
+  # Calculate centroids for each group
+  centroids <- tryCatch({
+    # Get unique groups (excluding NA)
+    groups <- unique(plot_data[[color_by]])
+    groups <- groups[!is.na(groups)]
+
+    if (length(groups) == 0) {
       return(NULL)
+    }
+
+    # Calculate mean coordinates for each group
+    centroids_list <- lapply(groups, function(grp) {
+      idx <- which(plot_data[[color_by]] == grp)
+      if (length(idx) == 0) return(NULL)
+      data.frame(
+        group = grp,
+        x = mean(plot_data[idx, x_component], na.rm = TRUE),
+        y = mean(plot_data[idx, y_component], na.rm = TRUE),
+        stringsAsFactors = FALSE
+      )
     })
 
-    if (!is.null(centroids)) {
-      p <- p + ggrepel::geom_label_repel(
-        data = centroids,
-        ggplot2::aes(x = .data[[x_component]], y = .data[[y_component]], label = group),
-        size = label_size,
-        box.padding = 0.5,
-        point.padding = 0.5
-      )
-    }
-  } else {
-    warning("Package 'ggrepel' not installed. Labels will not be added.")
+    # Remove NULLs and combine
+    centroids_list <- centroids_list[!sapply(centroids_list, is.null)]
+    if (length(centroids_list) == 0) return(NULL)
+
+    centroids_df <- do.call(rbind, centroids_list)
+    colnames(centroids_df) <- c("group", x_component, y_component)
+    centroids_df
+  }, error = function(e) {
+    warning("Could not calculate centroids for labels: ", e$message)
+    return(NULL)
+  })
+
+  if (!is.null(centroids) && nrow(centroids) > 0) {
+    p <- p + ggrepel::geom_label_repel(
+      data = centroids,
+      ggplot2::aes(x = .data[[x_component]],
+                   y = .data[[y_component]],
+                   label = group),
+      size = label_size,
+      box.padding = 0.5,
+      point.padding = 0.5,
+      show.legend = FALSE,
+      max.overlaps = 20
+    )
   }
+
   return(p)
 }
 
@@ -520,7 +569,7 @@ add_reduction_plot_labels <- function(p, reduction, color_by = NULL, plot_title 
 apply_reduction_plot_theme <- function(p, show_legend) {
   p <- p + ggplot2::theme_minimal() +
     ggplot2::theme(
-      plot.title = ggplot2::element_text(hjust = 0.5, size = 12, face = "bold"),
+      plot.title = ggplot2::element_text(hjust = 0.5, size = 14, face = "bold"),
       axis.title = ggplot2::element_text(size = 12),
       axis.text = ggplot2::element_text(size = 10),
       legend.title = ggplot2::element_text(size = 10),
