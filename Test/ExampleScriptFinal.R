@@ -56,6 +56,13 @@ cat(sprintf("  NA values: %d (%.2f%%)\n", qc$na_count, qc$na_percentage))
 cat(sprintf("  Infinite values: %d\n", qc$infinite_count))
 cat(sprintf("  Zero-variance features: %d\n", length(qc$zero_variance_features)))
 
+microglia <- FilterOutliers(microglia,
+                            mad_threshold = 5,
+                            max_outlier_features = 5,
+                            remove = F)
+table(microglia$object$metadata$is_outlier)
+microglia$outlier_summary$plot
+
 # =============================================================================
 # STEP 3: Data Cleaning (if needed)
 # =============================================================================
@@ -253,7 +260,7 @@ p_clusters_umap <- PlotReductions(
   microglia,
   reduction = "umap",
   color_by = "gmm_cluster",
-  pt_size = 1.2,
+  pt_size = 0.2,
   label = FALSE,
   plot_title = "GMM Clusters on UMAP"
 )
@@ -275,7 +282,7 @@ p_uncertainty <- PlotReductions(
   microglia,
   reduction = "umap",
   color_by = "gmm_uncertainty",
-  pt_size = 1.2,
+  pt_size = 0.2,
   palette = "viridis",
   plot_title = "Classification Uncertainty (lower = more certain)"
 )
@@ -286,11 +293,12 @@ p_faceted <- PlotReductions(
   microglia,
   reduction = "umap",
   color_by = "gmm_cluster",
-  pt_size = 1.0,
+  pt_size = 0.1,
   facet_wrap = TRUE,
   facet_ncol = 3,
   plot_title = "Individual Cluster Distributions"
-)
+)+
+  facet_grid(~gmm_cluster)
 print(p_faceted)
 
 # =============================================================================
@@ -439,6 +447,64 @@ if (!is.null(microglia$object$data)) {
     print(cluster_features)
   }
 }
+
+
+
+# =============================================================================
+# STEP 22: Morphological Enrichment Analysis
+# =============================================================================
+cat("\n", paste(rep("=", 80), collapse = ""), "\n")
+cat("STEP 22: Morphological Enrichment Analysis\n")
+cat(paste(rep("=", 80), collapse = ""), "\n")
+
+# Run enrichment analysis for GMM clusters
+enrichment_results <- MorphoEnrichment(
+  microglia,
+  group_by = "gmm_cluster",
+  test_method = "kruskal.test",
+  p_adjust_method = "fdr",
+  scale_features = TRUE,
+  verbose = TRUE,
+  heatmap_colors = c("blue", "white", "red")
+)
+
+# View enrichment matrix
+cat("\nEnrichment Matrix (first 6 features):\n")
+print(head(enrichment_results$enrichment_matrix[, 1:6]))
+
+# View significant features
+cat("\nSignificant features (p < 0.05):\n")
+print(head(enrichment_results$significant_features, 20))
+
+# View statistics
+cat("\nTop significant features:\n")
+stat_sig <- enrichment_results$statistics %>%
+  dplyr::filter(p_adjusted < 0.05) %>%
+  dplyr::arrange(p_adjusted) %>%
+  head(10)
+print(stat_sig)
+
+# Get top enriched features per cluster
+top_features <- GetTopEnrichedFeatures(enrichment_results, n = 5, by = "both")
+cat("\nTop enriched features per cluster:\n")
+print(top_features)
+
+# Plot heatmap
+PlotEnrichment(enrichment_results)
+
+# Enrichment for K-means clusters (if available)
+if ("kmeans_cluster" %in% colnames(microglia$object$metadata)) {
+  cat("\n\nRunning enrichment for K-means clusters...\n")
+  kmeans_enrichment <- MorphoEnrichment(
+    microglia,
+    group_by = "kmeans_cluster",
+    verbose = TRUE
+  )
+  PlotEnrichment(kmeans_enrichment)
+}
+
+
+
 
 # =============================================================================
 # STEP 16: Multiple Variable Plotting
@@ -596,3 +662,7 @@ cat("  • GetReductions() - Extract coordinates with metadata\n")
 cat("\n", paste(rep("=", 80), collapse = ""), "\n")
 cat("MICROFACEV2 ANALYSIS COMPLETE!\n")
 cat(paste(rep("=", 80), collapse = ""), "\n\n")
+
+
+
+FilterOutliers <- NA

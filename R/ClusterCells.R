@@ -24,6 +24,18 @@
 #'
 #' @return MicroFaceV2 object with clustering results
 #' @export
+#'
+#' @examples
+#' \dontrun{
+#' # Auto-select clusters using BIC
+#' microglia <- ClusterCells(microglia, method = "gmm")
+#'
+#' # Force exactly 8 clusters
+#' microglia <- ClusterCells(microglia, method = "gmm", n_clusters = 8)
+#'
+#' # Fit multiple G values without auto-selection
+#' microglia <- ClusterCells(microglia, method = "gmm", g_range = 2:10, use_bic_selection = FALSE)
+#' }
 ClusterCells <- function(microface_obj,
                          method = "gmm",
                          use = "pca",
@@ -59,7 +71,7 @@ ClusterCells <- function(microface_obj,
   # Step 1: Extract and prepare data
   if (verbose) cat("\n[1/5] Preparing data for clustering...\n")
 
-  raw_data <- extract_clustering_data(microface_obj, use, n_pcs, NULL, verbose)
+  raw_data <- .extract_clustering_data(microface_obj, use, n_pcs, NULL, verbose)
 
   if (verbose) {
     cat(sprintf("  Data dimensions: %d cells × %d features\n",
@@ -234,7 +246,7 @@ ClusterCells <- function(microface_obj,
         cluster_labels_filt <- cluster_labels[keep_idx]
         uncertainty_filt <- uncertainty[keep_idx]
         clustering_data_filt <- clustering_data[keep_idx, , drop = FALSE]
-        microface_obj <- subset_cells(microface_obj, keep_idx)
+        microface_obj <- .subset_cells(microface_obj, keep_idx)
       } else {
         cluster_labels_filt <- cluster_labels
         uncertainty_filt <- uncertainty
@@ -359,12 +371,12 @@ ClusterCells <- function(microface_obj,
 }
 
 # =============================================================================
-# HELPER FUNCTIONS
+# INTERNAL HELPER FUNCTIONS (not exported)
 # =============================================================================
 
 #' Extract clustering data from MicroFaceV2 object
-#' @noRd
-extract_clustering_data <- function(microface_obj, use, n_pcs, custom_data, verbose) {
+#' @keywords internal
+.extract_clustering_data <- function(microface_obj, use, n_pcs, custom_data, verbose) {
 
   if (use == "pca") {
     if (is.null(microface_obj$reductions$pca)) {
@@ -385,17 +397,21 @@ extract_clustering_data <- function(microface_obj, use, n_pcs, custom_data, verb
     }
 
     # Determine number of PCs to use
-    if (!is.null(n_pcs)) {
-      # Use specified number of PCs
-      n_pcs_use <- min(n_pcs, ncol(embeddings))
-      if (verbose && n_pcs_use < n_pcs) {
-        warning(sprintf("Only %d PCs available. Using all.", ncol(embeddings)))
-      }
-    } else {
+    # FIXED: Handle NULL n_pcs properly
+    if (is.null(n_pcs)) {
       # Use all PCs when n_pcs is NULL
       n_pcs_use <- ncol(embeddings)
       if (verbose) {
         cat(sprintf("  Using all %d PCA components\n", n_pcs_use))
+      }
+    } else {
+      # Use specified number of PCs
+      n_pcs_use <- min(n_pcs, ncol(embeddings))
+      if (verbose) {
+        cat(sprintf("  Using first %d PCA components\n", n_pcs_use))
+      }
+      if (n_pcs_use < n_pcs && verbose) {
+        warning(sprintf("Only %d PCs available. Using all.", ncol(embeddings)))
       }
     }
 
@@ -435,8 +451,8 @@ extract_clustering_data <- function(microface_obj, use, n_pcs, custom_data, verb
 }
 
 #' Helper function to subset cells in MicroFaceV2 object
-#' @noRd
-subset_cells <- function(microface_obj, keep_idx) {
+#' @keywords internal
+.subset_cells <- function(microface_obj, keep_idx) {
 
   if (is.logical(keep_idx)) {
     keep_idx <- which(keep_idx)
