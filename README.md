@@ -1,4 +1,4 @@
-# MicroFaceV2: Single-Cell Morphology Analysis
+# MicroFaceV2
 
 [![R version](https://img.shields.io/badge/R-%3E%3D4.0-blue)](https://www.r-project.org/)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
@@ -11,7 +11,7 @@
 if (!require("devtools")) install.packages("devtools")
 
 # Install MicroFaceV2
-devtools::install_github("yourusername/MicroFaceV2")
+devtools::install_github("VatsJari/MicroFace_V2")
 ```
 
 ### Option 2: Install from Local Source
