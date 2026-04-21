@@ -36,6 +36,7 @@ microglia <- ProcessCellprofilerData(
   verbose = TRUE
 )
 
+summary.MicroFaceV2(microglia)
 cat("\n✓ MicroFaceV2 Object Created Successfully!\n")
 cat(sprintf("  Cells: %d\n", nrow(microglia$object$metadata)))
 cat(sprintf("  Features: %d\n", ncol(microglia$object$data)))
