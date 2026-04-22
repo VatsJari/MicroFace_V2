@@ -26,8 +26,8 @@ cat("STEP 1: Processing CellProfiler Data\n")
 cat(paste(rep("=", 80), collapse = ""), "\n")
 
 # Replace these paths with your actual file locations
-soma_file <- "/Users/vatsaljariwala/Documents/Funding_MicroFace_V2/Human_trail_1331/154_test_rat_warsaw/#154_Soma_Iba.txt"
-cell_file <- "/Users/vatsaljariwala/Documents/Funding_MicroFace_V2/Human_trail_1331/154_test_rat_warsaw/#154_Cell_Iba.txt"
+soma_file <- "/Users/vatsaljariwala/Documents/Funding_MicroFace_V2/Human_trail_1331/Datasheet/#154_Metadata_TestSoma_Iba.txt"
+cell_file <- "/Users/vatsaljariwala/Documents/Funding_MicroFace_V2/Human_trail_1331/Datasheet/#154_Metadata_TestCell_Iba.txt"
 
 # Process the data
 microglia <- ProcessCellprofilerData(
@@ -58,7 +58,7 @@ cat(sprintf("  Infinite values: %d\n", qc$infinite_count))
 cat(sprintf("  Zero-variance features: %d\n", length(qc$zero_variance_features)))
 
 microglia <- FilterOutliers(microglia,
-                            mad_threshold = 5,
+                            mad_threshold = 3,
                             max_outlier_features = 5,
                             remove = F)
 table(microglia$object$metadata$is_outlier)
@@ -234,7 +234,7 @@ microglia <- ClusterCells(
   microglia,
   method = "gmm",
   n_clusters = NULL,
-  g_range = 2:10,
+  g_range = 2:30,
   use_bic_selection = FALSE,
   verbose = TRUE
 )
@@ -260,7 +260,7 @@ cat(paste(rep("=", 80), collapse = ""), "\n")
 p_clusters_umap <- PlotReductions(
   microglia,
   reduction = "umap",
-  color_by = "gmm_cluster",
+  color_by = "is_outlier",
   pt_size = 0.2,
   label = FALSE,
   plot_title = "GMM Clusters on UMAP"

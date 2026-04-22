@@ -139,12 +139,12 @@ columns regardless of exact naming variations. It looks for columns containing:
 \strong{Derived Features Computed:}
 When \code{compute_features = TRUE}, the function calculates:
 \itemize{
-  \item{Ramification Index (RI): \eqn{(Perimeter_{cell} / Area_{cell}) / (2 * \sqrt{\pi / Area_{cell}})}}{(Perimeter_cell / Area_cell) / (2 * sqrt(pi / Area_cell))}
-  \item{Area ratio: \eqn{Area_{cell} / Area_{soma}}{Area_cell / Area_soma}
+  \item{Ramification Index (RI): \eqn{(Perimeter_{cell} / Area_{cell}) / (2 * \sqrt{\pi / Area_{cell}})}}
+  \item{Area ratio: \eqn{Area_{cell} / Area_{soma}}}
   \item{Length-to-width ratios for cell and soma}
   \item{Aspect ratios for cell and soma}
   \item{Total branches: Non_Trunk_Branch + Trunk_Branch}
-  \item{Cytoplasmic area: \eqn{Area_{cell} - Area_{soma}}{Area_cell - Area_soma}
+  \item{Cytoplasmic area: \eqn{Area_{cell} - Area_{soma}}}
 }
 
 \strong{Backward Compatibility:}
@@ -195,7 +195,8 @@ microglia3 <- ProcessCellprofilerData(
 # Add metadata after processing
 sample_info <- data.frame(
   ImageNumber_cell = microglia1$object$metadata$ImageNumber_cell,
-  Condition = rep(c("Control", "Treatment"), length.out = nrow(microglia1$object$metadata)),
+  Condition = rep(c("Control", "Treatment"),
+                  length.out = nrow(microglia1$object$metadata)),
   Batch = "Batch1"
 )
 
@@ -218,9 +219,11 @@ summary(microglia1)
 \seealso{
 \code{\link{AddMetaData}} for adding metadata to MicroFaceV2 objects,
 \code{\link{GetPCAData}} for extracting PCA-ready data,
-\code{\link{LoadPackages}} for package management,
+\code{\link{QuickLoad}} and \code{\link{LoadPackages}} for package management,
 \code{\link{print.MicroFaceV2}} and \code{\link{summary.MicroFaceV2}} for object summaries
 }
 \author{
 MicroFaceV2 Package Developers
 }
+\keyword{manipulation}
+\keyword{IO}

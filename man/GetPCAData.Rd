@@ -16,17 +16,19 @@ GetPCAData(
 )
 }
 \arguments{
-\item{microface_obj}{A MicroFaceV2 object created by \code{process_cellprofiler_data}}
+\item{microface_obj}{A MicroFaceV2 object created by \code{\link{ProcessCellprofilerData}}}
+
 \item{include_metadata}{Logical. Include metadata columns in the output?
-                       Default: TRUE. Metadata columns are placed first in the
-                       output data frame.}
+  Default: TRUE. Metadata columns are placed first in the output data frame.}
+
 \item{include_coordinates}{Logical. Include spatial coordinate columns when
-                          \code{include_metadata = TRUE}? Default: TRUE}
+  \code{include_metadata = TRUE}? Default: TRUE}
+
 \item{include_computed}{Logical. Include computed features (RI, ratios, etc.)
-                       in the output? Default: TRUE}
+  in the output? Default: TRUE}
+
 \item{scale_data}{Logical. Scale numeric data? Default: FALSE. The assay matrix
-                  is already scaled, so this only affects computed features
-                  if included.}
+  is already scaled, so this only affects computed features if included.}
 }
 \value{
 A data frame ready for PCA analysis. The structure is:
@@ -37,9 +39,10 @@ A data frame ready for PCA analysis. The structure is:
   \item{Assay data is already scaled (centered and unit variance)}
   \item{Computed features are scaled only if \code{scale_data = TRUE}}
 }
+}
 \details{
 This function prepares data from a MicroFaceV2 object for dimensionality
-reduction techniques like PCA. It provides flexibility in what data to include:
+reduction techniques like PCA. It provides flexibility in what data to include.
 
 \strong{Output Structure:}
 The output data frame has the following column order:
@@ -67,12 +70,13 @@ The output is designed to work seamlessly with R's \code{prcomp} function:
 pca_data <- GetPCAData(microglia)
 pca_result <- prcomp(pca_data[, sapply(pca_data, is.numeric)], scale. = FALSE)
 
-Note: Use \code{scale. = FALSE} because the numeric data is already scaled.
+# Note: Use scale. = FALSE because the numeric data is already scaled.
+}
 }
 \examples{
 \dontrun{
 # Create a MicroFaceV2 object
-microglia <- process_cellprofiler_data(
+microglia <- ProcessCellprofilerData(
   soma_file = "soma.txt",
   cell_file = "cell.txt"
 )
@@ -121,26 +125,28 @@ cat("Variance explained by first 5 PCs (features only):\n")
 print(summary(pca_features)$importance[, 1:5])
 
 # Use metadata for coloring PCA plots
-library(ggplot2)
-if ("Condition" %in% colnames(pca_data_full)) {
+if ("Condition" \%in\% colnames(pca_data_full)) {
   pca_df <- data.frame(
     PC1 = pca_full$x[, 1],
     PC2 = pca_full$x[, 2],
     Condition = pca_data_full$Condition
   )
 
-  ggplot(pca_df, aes(x = PC1, y = PC2, color = Condition)) +
-    geom_point() +
-    theme_minimal() +
-    ggtitle("PCA of Microglia Morphology")
+  ggplot2::ggplot(pca_df, ggplot2::aes(x = PC1, y = PC2, color = Condition)) +
+    ggplot2::geom_point() +
+    ggplot2::theme_minimal() +
+    ggplot2::ggtitle("PCA of Microglia Morphology")
 }
 }
 }
 \seealso{
 \code{\link{ProcessCellprofilerData}} for creating the object,
 \code{\link{AddMetaData}} for adding metadata to color PCA plots,
-\code{\link[stats]{prcomp}} for performing PCA
+\code{\link{ApplyPCA}} for applying PCA to the object,
+\code{\link[stats]{prcomp}} for the underlying PCA function
 }
 \author{
 MicroFaceV2 Package Developers
 }
+\keyword{utilities}
+\keyword{manipulation}

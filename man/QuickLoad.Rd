@@ -1,83 +1,74 @@
 \name{QuickLoad}
 \alias{QuickLoad}
-\title{Quick Load Packages (Load-Only Mode)}
+\title{Quick Load of Required Packages for MicroFaceV2}
 \description{
-Convenience function for fast package loading. Equivalent to calling
-\code{LoadPackages(load_only = TRUE)}. This function skips all installation
-checks and simply loads already-installed packages, making it 5-10x faster
-than the normal mode. Ideal for routine work when all required packages
-are known to be installed.
+Fast loading of all packages required for MicroFaceV2 analysis.
+This function loads only the essential packages needed for the main workflow.
+For optional features (spectral clustering, advanced statistics), packages
+will be loaded automatically when needed.
 }
 \usage{
-QuickLoad(...)
+QuickLoad(include_optional = FALSE)
 }
 \arguments{
-\item{...}{Arguments passed to \code{\link{LoadPackages}}. All parameters of
-\code{LoadPackages} are supported except \code{load_only} which is always
-set to TRUE.}
+\item{include_optional}{Logical. Also load optional packages for advanced features?
+  Default: FALSE (loads only essential packages for speed)}
 }
 \value{
-Invisible list containing the same structure as \code{\link{LoadPackages}},
-but with \code{mode = "load_only"}.
+Invisibly returns TRUE if all packages loaded successfully
 }
 \details{
-This is a wrapper function that calls \code{LoadPackages(load_only = TRUE)}.
-It provides a cleaner, more intuitive interface for the common use case of
-quickly loading packages without installation checks.
-
-\strong{Key Characteristics:}
+\strong{Essential Packages (always loaded):}
 \itemize{
-  \item{Skips all installation checks (CRAN, Bioconductor, GitHub)}
-  \item{Simply loads already-installed packages using \code{library()}}
-  \item{Issues warnings for packages that are not installed}
-  \item{Returns the same detailed results structure as \code{LoadPackages}}
-  \item{Typically 5-10x faster than normal installation mode}
+  \item{ggplot2: All visualizations}
+  \item{mclust: GMM clustering}
+  \item{uwot: UMAP dimensionality reduction}
+  \item{Rtsne: t-SNE dimensionality reduction}
+  \item{readr: Data loading from CellProfiler files}
 }
 
-\strong{When to Use:}
-\begin{itemize}
-  \item{Routine data analysis sessions}
-  \item{When you know all required packages are already installed}
-  \item{For faster startup of analysis scripts}
-  \item{When you want to check what packages are available without installing}
-\end{itemize}
+\strong{Visualization Helpers (loaded if available):}
+\itemize{
+  \item{ggrepel: Label repel for cluster centroids}
+  \item{patchwork: Multi-panel plot combination}
+  \item{RColorBrewer: Color palettes}
+  \item{viridisLite: Viridis color scales}
+}
 
-\strong{When NOT to Use:}
-\begin{itemize}
-  \item{Setting up a new R environment}
-  \item{When you need to install new packages}
-  \item{When you're not sure if all required packages are installed}
-\end{itemize}
+\strong{Optional Packages (loaded only when include_optional = TRUE):}
+\itemize{
+  \item{dplyr: Data manipulation for enrichment analysis}
+  \item{tidyr: Data reshaping for enrichment analysis}
+  \item{rstatix: Statistical tests and effect sizes}
+  \item{kernlab: Kernel methods for spectral clustering}
+  \item{RANN: Fast nearest neighbors for spectral clustering}
+  \item{irlba: Fast eigen decomposition for spectral clustering}
+  \item{Matrix: Sparse matrices for spectral clustering}
+  \item{cluster: Clustering metrics for quality control}
+}
+
+The function provides a summary of which packages were successfully loaded
+and warns about missing essential packages.
 }
 \examples{
 \dontrun{
-# 1. Quick load default packages
+# Load essential packages only (recommended for most users)
 QuickLoad()
 
-# 2. Quick load custom packages
-QuickLoad(
-  cran_packages = c("dplyr", "ggplot2", "tidyr"),
-  bioc_packages = c("Biobase"),
-  verbose = TRUE
-)
+# Load all packages including optional ones for advanced features
+QuickLoad(include_optional = TRUE)
 
-# 3. Quick load with minimal output
-QuickLoad(verbose = FALSE)
-
-# 4. Check which packages would load (install_only mode)
-result <- QuickLoad(install_only = TRUE)
-print(result$load_failed)  # See which packages are not installed
-
-# 5. Compare timing with normal mode
-system.time(LoadPackages())      # Normal mode: 30-60 seconds
-system.time(QuickLoad())         # Quick mode: 3-6 seconds
+# After loading, you can use all MicroFaceV2 functions
+library(MicroFaceV2)
+QuickLoad()
+microglia <- ProcessCellprofilerData("soma.txt", "cell.txt")
 }
 }
 \seealso{
-\code{\link{LoadPackages}} for the full-featured package manager with
-installation capabilities, \code{\link{LoadDefaultPackages}} for loading
-default packages
+\code{\link{LoadPackages}} for loading with automatic installation option
 }
 \author{
 MicroFaceV2 Package Developers
 }
+\keyword{utilities}
+\keyword{package}
