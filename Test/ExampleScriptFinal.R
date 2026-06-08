@@ -29,10 +29,14 @@ cat(paste(rep("=", 80), collapse = ""), "\n")
 soma_file <- "/Users/vatsaljariwala/Documents/Funding_MicroFace_V2/Human_trail_1331/Datasheet/#154_Metadata_TestSoma_Iba.txt"
 cell_file <- "/Users/vatsaljariwala/Documents/Funding_MicroFace_V2/Human_trail_1331/Datasheet/#154_Metadata_TestCell_Iba.txt"
 
+#soma_file <- "/Users/vatsaljariwala/Desktop/PD_Test_MFV2/Datasheet/PD_Test_Soma_Iba.txt"
+#cell_file <- "/Users/vatsaljariwala/Desktop/PD_Test_MFV2/Datasheet/PD_Test_Cell_Iba.txt"
+
 # Process the data
 microglia <- ProcessCellprofilerData(
   soma_file = soma_file,
   cell_file = cell_file,
+  scale_bar = 0.454,
   verbose = TRUE
 )
 
@@ -270,7 +274,7 @@ print(p_clusters_umap)
 # Plot clusters on PCA
 p_clusters_pca <- PlotReductions(
   microglia,
-  reduction = "pca",
+  reduction = "umap",
   color_by = "gmm_cluster",
   pt_size = 1.2,
   label = FALSE,
@@ -664,6 +668,3 @@ cat("\n", paste(rep("=", 80), collapse = ""), "\n")
 cat("MICROFACEV2 ANALYSIS COMPLETE!\n")
 cat(paste(rep("=", 80), collapse = ""), "\n\n")
 
-
-
-FilterOutliers <- NA

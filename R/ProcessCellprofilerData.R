@@ -19,6 +19,10 @@
 #' @param coordinate_cols Vector of column names to treat as spatial coordinates.
 #'                       Default: c("Center_X_soma.1", "Center_Y_soma.1")
 #' @param compute_features Logical. Compute derived features (RI, ratios, etc.)? Default: TRUE
+#' @param scale_bar Numeric. Conversion factor from pixels to microns (µm/pixel).
+#'                  If provided, all length, area, and derived measurements will be
+#'                  scaled to microns. For example, if 1 pixel = 0.5 µm, use scale_bar = 0.5.
+#'                  Default: NULL (no scaling, values remain in pixels)
 #' @param verbose Logical. Print progress messages? Default: TRUE
 #'
 #' @return A list object of class "MicroFaceV2" containing:
@@ -43,24 +47,32 @@
 #'
 #' @examples
 #' \dontrun{
-#' # Basic usage - automatically pulls Metadata_ columns
-#' microglia <- ProcessCellprofilerData(
+#' # Basic usage - no scaling (values remain in pixels)
+#' microglia <- ProcessCellprofilerData2(
 #'   soma_file = "path/to/soma.txt",
 #'   cell_file = "path/to/cell.txt"
+#' )
+#'
+#' # Scale from pixels to microns (e.g., 1 pixel = 0.5 µm)
+#' microglia <- ProcessCellprofilerData2(
+#'   soma_file = "path/to/soma.txt",
+#'   cell_file = "path/to/cell.txt",
+#'   scale_bar = 0.5
 #' )
 #'
 #' # Check metadata - includes all Metadata_* columns automatically
 #' head(microglia$object$metadata)
 #' }
-ProcessCellprofilerData <- function(soma_file,
-                                    cell_file,
-                                    metadata = NULL,
-                                    id_columns = c("ImageNumber", "ObjectNumber", "FileName_OG_Iba"),
-                                    remove_patterns = c("PathName", "CenterMass", "Edge"),
-                                    keep_coordinates = TRUE,
-                                    coordinate_cols = c("Center_X_soma.1", "Center_Y_soma.1"),
-                                    compute_features = TRUE,
-                                    verbose = TRUE) {
+ProcessCellprofilerData2 <- function(soma_file,
+                                     cell_file,
+                                     metadata = NULL,
+                                     id_columns = c("ImageNumber", "ObjectNumber", "FileName_OG_Iba"),
+                                     remove_patterns = c("PathName", "CenterMass", "Edge"),
+                                     keep_coordinates = TRUE,
+                                     coordinate_cols = c("Center_X_soma.1", "Center_Y_soma.1"),
+                                     compute_features = TRUE,
+                                     scale_bar = NULL,
+                                     verbose = TRUE) {
 
   # Initialize result structure
   result <- list(
@@ -80,13 +92,20 @@ ProcessCellprofilerData <- function(soma_file,
       cell_file = cell_file,
       id_columns = id_columns,
       remove_patterns = remove_patterns,
-      coordinate_cols = coordinate_cols
+      coordinate_cols = coordinate_cols,
+      scale_bar = scale_bar
     )
   )
 
   # Function to log messages
   log_msg <- function(...) {
     if (verbose) message(paste0("[MicroFaceV2] ", ...))
+  }
+
+  if (!is.null(scale_bar)) {
+    log_msg(sprintf("Scale bar provided: 1 pixel = %.4f µm", scale_bar))
+    log_msg("  Length measurements will be multiplied by scale_bar")
+    log_msg("  Area measurements will be multiplied by scale_bar^2")
   }
 
   # 1. LOAD DATA --------------------------------------------------------------
@@ -209,14 +228,79 @@ ProcessCellprofilerData <- function(soma_file,
     }
   }
 
+  # ==========================================================================
+  # APPLY SCALE BAR CONVERSION (Moved to Step 5.5 - BEFORE computing features)
+  # ==========================================================================
+  if (!is.null(scale_bar)) {
+    log_msg("Step 5.5/7: Applying scale bar conversion...")
+
+    # Identify columns that need scaling
+    # Length/distance columns (multiply by scale_bar)
+    length_patterns <- c("Perimeter", "Diameter", "Length", "Width",
+                         "MajorAxisLength", "MinorAxisLength",
+                         "MaxFeretDiameter", "MinFeretDiameter",
+                         "Radius", "Distance", "Skeleton_Length")
+
+    # Area columns (multiply by scale_bar^2)
+    area_patterns <- c("Area", "Cyto_Area")
+
+    # Identify columns to scale
+    length_cols <- grep(paste(length_patterns, collapse = "|"),
+                        colnames(result$filtered_data),
+                        ignore.case = TRUE, value = TRUE)
+
+    area_cols <- grep(paste(area_patterns, collapse = "|"),
+                      colnames(result$filtered_data),
+                      ignore.case = TRUE, value = TRUE)
+
+    # Remove coordinate columns from length scaling if they're in coordinate_cols
+    # (they'll be scaled separately if keep_coordinates = TRUE)
+    coord_pattern <- paste(coordinate_cols, collapse = "|")
+    length_cols <- setdiff(length_cols, grep(coord_pattern, length_cols, value = TRUE))
+
+    # Apply scaling to length columns
+    if (length(length_cols) > 0) {
+      for (col in length_cols) {
+        result$filtered_data[[col]] <- result$filtered_data[[col]] * scale_bar
+      }
+      log_msg(sprintf("  Scaled %d length/distance columns (× %.4f)",
+                      length(length_cols), scale_bar))
+    }
+
+    # Apply scaling to area columns
+    if (length(area_cols) > 0) {
+      scale_area <- scale_bar^2
+      for (col in area_cols) {
+        result$filtered_data[[col]] <- result$filtered_data[[col]] * scale_area
+      }
+      log_msg(sprintf("  Scaled %d area columns (× %.6f)",
+                      length(area_cols), scale_area))
+    }
+
+    # Also scale coordinate columns if they exist and are in filtered_data
+    coord_scaled <- 0
+    for (coord in coordinate_cols) {
+      if (coord %in% colnames(result$filtered_data)) {
+        result$filtered_data[[coord]] <- result$filtered_data[[coord]] * scale_bar
+        coord_scaled <- coord_scaled + 1
+      }
+    }
+    if (coord_scaled > 0) {
+      log_msg(sprintf("  Scaled %d coordinate columns (× %.4f)",
+                      coord_scaled, scale_bar))
+    }
+  }
+
   # 6. COMPUTE DERIVED FEATURES -----------------------------------------------
+  # NOW computed features will be based on already-scaled measurements
   if (compute_features) {
     log_msg("Step 6/7: Computing derived features...")
 
     # Initialize computed features dataframe
     computed <- data.frame(row.names = 1:nrow(result$filtered_data))
 
-    # 1. Ramification Index (RI)
+    # 1. Ramification Index (RI) - dimensionless, but uses scaled Perimeter and Area
+    #    Since both numerator and denominator use same scaling factors, RI is unaffected
     if ("Perimeter_cell" %in% colnames(result$filtered_data) &&
         "Area_cell" %in% colnames(result$filtered_data)) {
       computed$RI <- (result$filtered_data$Perimeter_cell / result$filtered_data$Area_cell) /
@@ -225,13 +309,13 @@ ProcessCellprofilerData <- function(soma_file,
       warning("Missing columns for RI calculation")
     }
 
-    # 2. Area ratio (cell to soma)
+    # 2. Area ratio (cell to soma) - dimensionless, ratio unaffected by scaling
     if ("Area_cell" %in% colnames(result$filtered_data) &&
         "Area_soma" %in% colnames(result$filtered_data)) {
       computed$area_ratio <- result$filtered_data$Area_cell / result$filtered_data$Area_soma
     }
 
-    # 3. Length to Width Ratio
+    # 3. Length to Width Ratio - dimensionless, ratio unaffected by scaling
     if ("MaxFeretDiameter_cell" %in% colnames(result$filtered_data) &&
         "MinFeretDiameter_cell" %in% colnames(result$filtered_data)) {
       computed$Length_Width_Ratio_cell <- result$filtered_data$MaxFeretDiameter_cell /
@@ -244,7 +328,7 @@ ProcessCellprofilerData <- function(soma_file,
         result$filtered_data$MinFeretDiameter_soma
     }
 
-    # 4. Aspect Ratio
+    # 4. Aspect Ratio - dimensionless, ratio unaffected by scaling
     if ("MajorAxisLength_cell" %in% colnames(result$filtered_data) &&
         "MinorAxisLength_cell" %in% colnames(result$filtered_data)) {
       computed$Aspect_Ratio_cell <- result$filtered_data$MajorAxisLength_cell /
@@ -257,14 +341,14 @@ ProcessCellprofilerData <- function(soma_file,
         result$filtered_data$MinorAxisLength_soma
     }
 
-    # 5. Total Branches
+    # 5. Total Branches - count, unaffected by scaling
     if ("Non_Trunk_Branch" %in% colnames(result$filtered_data) &&
         "Trunk_Branch" %in% colnames(result$filtered_data)) {
       computed$Total_Branch <- result$filtered_data$Non_Trunk_Branch +
         result$filtered_data$Trunk_Branch
     }
 
-    # 6. Cytoplasmic Area
+    # 6. Cytoplasmic Area - already scaled if scale_bar provided
     if ("Area_cell" %in% colnames(result$filtered_data) &&
         "Area_soma" %in% colnames(result$filtered_data)) {
       computed$Cyto_Area <- result$filtered_data$Area_cell - result$filtered_data$Area_soma
@@ -278,7 +362,7 @@ ProcessCellprofilerData <- function(soma_file,
   log_msg("Step 7/7: Creating MicroFaceV2 object...")
 
   # ==========================================================================
-  # IDENTIFY METADATA COLUMNS (UPDATED: Auto-detect Metadata_* columns)
+  # IDENTIFY METADATA COLUMNS
   # ==========================================================================
 
   # Get all column names from filtered data
@@ -318,7 +402,7 @@ ProcessCellprofilerData <- function(soma_file,
   file_cols <- grep("FileName", all_colnames, ignore.case = TRUE, value = TRUE)
   metadata_cols <- c(metadata_cols, file_cols)
 
-  # 6. Add any columns that are clearly identifiers (ObjectNumber, ImageNumber, etc.)
+  # 6. Add any columns that are clearly identifiers
   id_patterns <- c("ObjectNumber", "ImageNumber", "Parent", "TrackObjects")
   for (pattern in id_patterns) {
     pattern_cols <- grep(pattern, all_colnames, ignore.case = TRUE, value = TRUE)
@@ -444,6 +528,10 @@ ProcessCellprofilerData <- function(soma_file,
   log_msg(sprintf("  Feature columns: %d", ncol(result$object$data)))
   if (!is.null(result$object$computed_features)) {
     log_msg(sprintf("  Computed features: %d", ncol(result$object$computed_features)))
+  }
+  if (!is.null(scale_bar)) {
+    log_msg(sprintf("  Scale bar applied: 1 pixel = %.4f µm", scale_bar))
+    log_msg("  All length and area measurements are in microns")
   }
 
   # Set class for S3 methods
