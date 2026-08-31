@@ -2,58 +2,53 @@
 \alias{GetTopEnrichedFeatures}
 \title{Get Top Enriched Features}
 \description{
-Extract top enriched features for each group from enrichment results.
-Returns the most characteristic features for each cluster or group
-based on enrichment scores.
+Extract the most enriched morphological features for each group
+from enrichment results. Useful for identifying which features define each cluster
+or condition.
 }
 \usage{
 GetTopEnrichedFeatures(enrichment_results, n = 10, by = "both")
 }
 \arguments{
-\item{enrichment_results}{Results from \code{\link{MorphoEnrichment}} function}
+\item{enrichment_results}{A result object from \code{\link{MorphoEnrichment}}.}
 
-\item{n}{Number of top features to return per group. Default: 10}
+\item{n}{Integer. Number of top features to return per group. Default: 10.}
 
-\item{by}{Enrichment direction. Options: "both", "positive", "negative".
+\item{by}{Character. Direction of enrichment to consider:
   \itemize{
-    \item{"both": Returns features with highest absolute enrichment (both directions)}
-    \item{"positive": Returns only features with positive enrichment (up-regulated)}
-    \item{"negative": Returns only features with negative enrichment (down-regulated)}
+    \item{\code{"both"}: Returns features with the highest absolute enrichment (both up and down).}
+    \item{\code{"positive"}: Returns only features with positive enrichment (up-regulated).}
+    \item{\code{"negative"}: Returns only features with negative enrichment (down-regulated).}
   }
-  Default: "both"}
+  Default: \code{"both"}.}
 }
 \value{
-Data frame with columns:
+A data frame with columns:
   \itemize{
-    \item{Group: Group/cluster name}
-    \item{Feature: Morphological feature name}
-    \item{Enrichment: Enrichment score (z-score)}
-    \item{Direction: "Up" for positive enrichment, "Down" for negative enrichment}
+    \item{\code{Group}: Group/cluster name.}
+    \item{\code{Feature}: Morphological feature name.}
+    \item{\code{Enrichment}: Enrichment score (z-score).}
+    \item{\code{Direction}: "Up" or "Down".}
   }
+  Returns \code{NULL} if no features match the criteria.
 }
 \examples{
 \dontrun{
-# Run enrichment analysis
-results <- MorphoEnrichment(microglia, group_by = "gmm_cluster")
+enrichment <- MorphoEnrichment(microglia, group_by = "gmm_cluster")
 
-# Get top 5 features per cluster (both directions)
-top_features <- GetTopEnrichedFeatures(results, n = 5)
-print(top_features)
+# Top 5 features per cluster (both directions)
+top5 <- GetTopEnrichedFeatures(enrichment, n = 5)
 
-# Get only positively enriched features
-top_up <- GetTopEnrichedFeatures(results, n = 5, by = "positive")
+# Only positively enriched features
+top_up <- GetTopEnrichedFeatures(enrichment, n = 5, by = "positive")
 
-# Get only negatively enriched features
-top_down <- GetTopEnrichedFeatures(results, n = 5, by = "negative")
-
-# View as a table
-library(knitr)
-kable(top_features)
+# Only negatively enriched features
+top_down <- GetTopEnrichedFeatures(enrichment, n = 5, by = "negative")
 }
 }
 \seealso{
 \code{\link{MorphoEnrichment}} for generating enrichment results,
-\code{\link{PlotEnrichment}} for visualization
+\code{\link{PlotEnrichment}} for visualisation.
 }
 \author{
 MicroFaceV2 Package Developers

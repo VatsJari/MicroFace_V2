@@ -26,8 +26,8 @@ cat("STEP 1: Processing CellProfiler Data\n")
 cat(paste(rep("=", 80), collapse = ""), "\n")
 
 # Replace these paths with your actual file locations
-soma_file <- "/Users/vatsaljariwala/Documents/Funding_MicroFace_V2/Human_trail_1331/Datasheet/#154_Metadata_TestSoma_Iba.txt"
-cell_file <- "/Users/vatsaljariwala/Documents/Funding_MicroFace_V2/Human_trail_1331/Datasheet/#154_Metadata_TestCell_Iba.txt"
+soma_file <- "/Users/vatsjari/Documents/Phd_NN/Datasheet/phd_nn_testClassifiedObjects.txt"
+cell_file <- "/Users/vatsjari/Documents/Phd_NN/Datasheet/phd_nn_testCell_Iba.txt"
 
 #soma_file <- "/Users/vatsaljariwala/Desktop/PD_Test_MFV2/Datasheet/PD_Test_Soma_Iba.txt"
 #cell_file <- "/Users/vatsaljariwala/Desktop/PD_Test_MFV2/Datasheet/PD_Test_Cell_Iba.txt"
@@ -238,7 +238,7 @@ microglia <- ClusterCells(
   microglia,
   method = "gmm",
   n_clusters = NULL,
-  g_range = 2:30,
+  g_range = 2:10,
   use_bic_selection = FALSE,
   verbose = TRUE
 )
@@ -292,6 +292,20 @@ p_uncertainty <- PlotReductions(
   plot_title = "Classification Uncertainty (lower = more certain)"
 )
 print(p_uncertainty)
+
+
+# Get first image's width/height from metadata
+width_val <- unique(microglia$object$metadata$ImageWidth)[1]
+height_val <- unique(microglia$object$metadata$ImageHeight)[1]
+
+PlotImageSpatial(
+  microglia,
+  color_by = "gmm_cluster",
+  image_width = width_val,
+  image_height = height_val,
+  crop = TRUE,
+  pt_size = 1.5
+)
 
 # Faceted plot - each cluster separately
 p_faceted <- PlotReductions(

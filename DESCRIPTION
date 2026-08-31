@@ -1,12 +1,10 @@
 Package: MicroFaceV2
-Title: Single-Cell Morphology Analysis from Tabular Data
+Title: Single-Cell Morphology Analysis for Microglia
 Version: 1.0.0
-Authors@R: person("Vatsal D. Jariwala", email = "vatsjari@gmail.com", role = c("aut", "cre"))
-Description: Tools for single-cell morphology analysis including clustering,
-    dimensionality reduction, and enrichment analysis from CellProfiler output.
-License: MIT
-Encoding: UTF-8
+Authors@R: person("Your", "Name", email="your.email@example.com", role=c("aut", "cre"))
+Description: Comprehensive toolkit for analyzing single-cell morphology data from CellProfiler outputs. Includes dimensionality reduction (PCA, UMAP, t-SNE), clustering (GMM, K-means, Spectral), visualization, and morphological feature enrichment analysis.
 License: GPL-3
+Encoding: UTF-8
 Depends: R (>= 4.0)
 Imports:
     ggplot2 (>= 3.3.0),
@@ -30,6 +28,4 @@ Suggests:
     knitr,
     rmarkdown
 VignetteBuilder: knitr
-Encoding: UTF-8
-LazyData: false
-RoxygenNote: 7.2.0
+Config/roxygen2/version: 8.1.0

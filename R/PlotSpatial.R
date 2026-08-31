@@ -71,8 +71,8 @@
 #' PlotSpatial(microglia, color_by = "gmm_cluster", facet_by = "gmm_cluster")
 #' }
 PlotSpatial <- function(microface_obj,
-                        x_coord = "Center_X_soma.1",
-                        y_coord = "Center_Y_soma.1",
+                        x_coord = NULL,
+                        y_coord = NULL,
                         color_by = NULL,
                         size_by = NULL,
                         pt_size = 1.5,
@@ -91,6 +91,7 @@ PlotSpatial <- function(microface_obj,
                         include_features = TRUE,
                         show_legend = TRUE,
                         aspect_ratio = NULL,
+                        verbose = FALSE,
                         ...) {
 
   if (!inherits(microface_obj, "MicroFaceV2")) {
@@ -108,6 +109,27 @@ PlotSpatial <- function(microface_obj,
                              components = "2d",
                              include_metadata = TRUE,
                              include_features = include_features)
+
+  # Auto-detect spatial coordinate columns for the registry export format.
+  # Preference: Cell centroid, then Soma centroid, then legacy collision names.
+  .pick_coord <- function(cols, axis) {
+    prefer <- c(sprintf("Location_Center_%s_cell", axis),
+                sprintf("Location_Center_%s_soma", axis),
+                sprintf("Center_%s_soma.1", axis),
+                sprintf("Center_%s_cell", axis),
+                sprintf("Center_%s_soma", axis),
+                sprintf("Center_%s", axis))
+    hit <- prefer[prefer %in% cols]
+    if (length(hit) > 0) hit[1] else NULL
+  }
+  if (is.null(x_coord)) x_coord <- .pick_coord(colnames(plot_data), "X")
+  if (is.null(y_coord)) y_coord <- .pick_coord(colnames(plot_data), "Y")
+  if (is.null(x_coord) || is.null(y_coord)) {
+    stop(sprintf(paste0("Could not auto-detect spatial coordinates. Set x_coord/y_coord ",
+                        "explicitly. Available columns: %s"),
+                 paste(head(colnames(plot_data), 20), collapse = ", ")))
+  }
+  if (verbose) cat(sprintf("Using coordinates: %s, %s\n", x_coord, y_coord))
 
   # Check if coordinate columns exist
   if (!x_coord %in% colnames(plot_data)) {

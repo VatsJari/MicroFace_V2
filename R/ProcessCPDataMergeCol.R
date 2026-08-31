@@ -1,54 +1,51 @@
 #' Process CellProfiler Outputs with Custom Merge Columns
 #'
-#' @description This function provides flexible control over merging CellProfiler output files
-#' by allowing custom specification of merge columns for both soma and cell data.
-#' Automatically detects file format (CSV or tab-delimited).
+#' This is the main workhorse function for processing CellProfiler data.
+#' It merges soma and cell data, cleans columns, detects images and their dimensions,
+#' applies scale bar conversion (if provided), computes derived features,
+#' and builds the MicroFaceV2 object.
 #'
-#' @param soma_file Path to the soma measurements file from CellProfiler
-#' @param cell_file Path to the cell measurements file from CellProfiler
-#' @param merge_cols_soma Character vector of column names from soma data to use for merging
-#' @param merge_cols_cell Character vector of column names from cell data to use for merging
-#'                        Must be the same length as merge_cols_soma
-#' @param metadata Optional: Additional metadata to add. Can be:
-#'                - Data frame or list with metadata (must have same number of rows)
-#'                - Path to a file with metadata
-#'                - Character vector of column names from existing data to use as metadata
-#' @param remove_patterns Vector of patterns to remove from column names. Default removes
-#'                       "PathName", "CenterMass", "Edge"
-#' @param keep_coordinates Logical. Keep X/Y coordinates in metadata? Default: TRUE
-#' @param coordinate_cols Vector of column names to treat as spatial coordinates.
-#'                       Default: c("Center_X_soma.1", "Center_Y_soma.1")
-#' @param compute_features Logical. Compute derived features (RI, ratios, etc.)? Default: TRUE
-#' @param verbose Logical. Print progress messages? Default: TRUE
-#' @param suffix_soma Suffix to add to soma column names. Default: "_soma"
-#' @param suffix_cell Suffix to add to cell column names. Default: "_cell"
-#' @param delim Optional delimiter. If NULL, automatically detects from file extension.
-#'              "auto" for automatic detection, "\t" for tab, "," for CSV.
+#' @param soma_file Path to soma measurements file
+#' @param cell_file Path to cell measurements file
+#' @param merge_cols_soma Character vector of column names from soma data to merge on
+#' @param merge_cols_cell Character vector of column names from cell data to merge on
+#' @param metadata Optional metadata (data.frame, file path, or column names)
+#' @param remove_patterns Patterns to remove from column names (default: c("CenterMass", "Edge"))
+#' @param keep_coordinates Keep X/Y coordinates in metadata? Default: TRUE
+#' @param coordinate_cols Spatial coordinate column names (default: c("Center_X_soma.1", "Center_Y_soma.1"))
+#' @param compute_features Compute derived morphological features? Default: TRUE
+#' @param scale_bar Conversion factor from pixels to microns (µm/pixel). Default: NULL
+#' @param verbose Print progress messages? Default: TRUE
+#' @param suffix_soma Suffix to add to soma column names
+#' @param suffix_cell Suffix to add to cell column names
+#' @param delim Delimiter for input files ("auto", "\\t", ",")
+#' @param image_path Optional manual path to background image
+#' @param image_column_patterns Patterns to identify image path/file columns
 #'
-#' @return A list object of class "MicroFaceV2" containing:
-#' \itemize{
-#'   \item{raw_soma}{Original soma data}
-#'   \item{raw_cell}{Original cell data}
-#'   \item{merged_data}{Merged soma-cell data}
-#'   \item{filtered_data}{Data after removing unwanted columns}
-#'   \item{object}{Main object with separated components}
-#'   \item{parameters}{Parameters used in processing including merge columns}
-#' }
-#'
+#' @return A MicroFaceV2 object (list with class "MicroFaceV2")
 #' @export
 ProcessCPDataMergeCol <- function(soma_file,
                                   cell_file,
                                   merge_cols_soma,
                                   merge_cols_cell,
                                   metadata = NULL,
-                                  remove_patterns = c("PathName", "CenterMass", "Edge"),
+                                  remove_patterns = c("CenterMass", "Edge"),
                                   keep_coordinates = TRUE,
                                   coordinate_cols = c("Center_X_soma.1", "Center_Y_soma.1"),
                                   compute_features = TRUE,
+                                  scale_bar = NULL,
                                   verbose = TRUE,
                                   suffix_soma = "_soma",
                                   suffix_cell = "_cell",
-                                  delim = "auto") {
+                                  delim = "auto",
+                                  image_path = NULL,
+                                  image_column_patterns = c("PathName", "FileName")) {
+
+  # ---------- Define log_msg FIRST ----------
+  log_msg <- function(...) {
+    if (verbose) message(paste0("[MicroFaceV2] ", ...))
+  }
+  # ------------------------------------------
 
   # Initialize result structure
   result <- list(
@@ -63,6 +60,7 @@ ProcessCPDataMergeCol <- function(soma_file,
       assay = NULL,
       feature_info = NULL
     ),
+    images = NULL,
     parameters = list(
       soma_file = soma_file,
       cell_file = cell_file,
@@ -70,97 +68,43 @@ ProcessCPDataMergeCol <- function(soma_file,
       merge_cols_cell = merge_cols_cell,
       remove_patterns = remove_patterns,
       coordinate_cols = coordinate_cols,
-      suffix_soma = suffix_soma,
-      suffix_cell = suffix_cell,
-      delim = delim
+      scale_bar = scale_bar
     )
   )
 
-  # Function to log messages
-  log_msg <- function(...) {
-    if (verbose) message(paste0("[MicroFaceV2] ", ...))
+  if (!is.null(scale_bar)) {
+    log_msg(sprintf("Scale bar provided: 1 pixel = %.4f µm", scale_bar))
+    log_msg("  Length measurements will be multiplied by scale_bar")
+    log_msg("  Area measurements will be multiplied by scale_bar^2")
+    log_msg("  Coordinate columns will NOT be scaled (they remain in pixels)")
   }
 
-  # Function to detect delimiter from file extension
-  detect_delimiter <- function(filename) {
-    ext <- tolower(tools::file_ext(filename))
-
-    if (ext == "csv") {
-      return(",")
-    } else if (ext == "tsv" || ext == "txt") {
-      return("\t")
+  # Determine delimiter
+  if (delim == "auto") {
+    if (grepl("\\.csv$", soma_file, ignore.case = TRUE)) {
+      delim <- ","
     } else {
-      # Try to detect from first few lines
-      tryCatch({
-        first_lines <- readLines(filename, n = 5)
-
-        # Count tabs and commas in the second line (assuming first is header)
-        if (length(first_lines) >= 2) {
-          line2 <- first_lines[2]
-          tab_count <- sum(charToRaw(line2) == charToRaw("\t"))
-          comma_count <- sum(charToRaw(line2) == charToRaw(","))
-
-          if (tab_count > comma_count && tab_count > 0) {
-            return("\t")
-          } else if (comma_count > 0) {
-            return(",")
-          }
-        }
-      }, error = function(e) NULL)
-
-      # Default to tab
-      return("\t")
+      delim <- "\t"
     }
   }
 
-  # Determine delimiters
-  if (delim == "auto") {
-    delim_soma <- detect_delimiter(soma_file)
-    delim_cell <- detect_delimiter(cell_file)
-  } else {
-    delim_soma <- delim
-    delim_cell <- delim
-  }
-
-  log_msg(sprintf("Detected delimiters: soma='%s', cell='%s'",
-                  ifelse(delim_soma == "\t", "tab", "comma"),
-                  ifelse(delim_cell == "\t", "tab", "comma")))
-
-  # Validate merge columns
-  if (length(merge_cols_soma) != length(merge_cols_cell)) {
-    stop(sprintf("merge_cols_soma (%d columns) and merge_cols_cell (%d columns) must have the same length",
-                 length(merge_cols_soma), length(merge_cols_cell)))
-  }
-
-  if (length(merge_cols_soma) == 0) {
-    stop("At least one merge column must be specified")
-  }
-
-  # 1. LOAD DATA --------------------------------------------------------------
-  log_msg("Step 1/7: Loading data files...")
+  # ==========================================================================
+  # STEP 1: LOAD DATA
+  # ==========================================================================
+  log_msg("Step 1/8: Loading data files...")
 
   tryCatch({
-    # Read soma data
     if (!file.exists(soma_file)) {
       stop(sprintf("Soma file not found: %s", soma_file))
     }
+    result$raw_soma <- readr::read_delim(soma_file, delim = delim,
+                                         escape_double = FALSE, trim_ws = TRUE)
 
-    result$raw_soma <- readr::read_delim(soma_file,
-                                         delim = delim_soma,
-                                         escape_double = FALSE,
-                                         trim_ws = TRUE,
-                                         show_col_types = FALSE)
-
-    # Read cell data
     if (!file.exists(cell_file)) {
       stop(sprintf("Cell file not found: %s", cell_file))
     }
-
-    result$raw_cell <- readr::read_delim(cell_file,
-                                         delim = delim_cell,
-                                         escape_double = FALSE,
-                                         trim_ws = TRUE,
-                                         show_col_types = FALSE)
+    result$raw_cell <- readr::read_delim(cell_file, delim = delim,
+                                         escape_double = FALSE, trim_ws = TRUE)
 
     log_msg(sprintf("  Loaded %d rows from soma file", nrow(result$raw_soma)))
     log_msg(sprintf("  Loaded %d rows from cell file", nrow(result$raw_cell)))
@@ -169,628 +113,414 @@ ProcessCPDataMergeCol <- function(soma_file,
     stop(sprintf("Error loading data files: %s", e$message))
   })
 
-  # 2. CHECK MERGE COLUMNS EXIST ----------------------------------------------
-  log_msg("Step 2/7: Validating merge columns...")
+  # ==========================================================================
+  # STEP 2: VALIDATE MERGE COLUMNS (case‑insensitive matching)
+  # ==========================================================================
+  log_msg("Step 2/8: Validating merge columns...")
 
-  # Get actual column names
-  soma_cols <- colnames(result$raw_soma)
-  cell_cols <- colnames(result$raw_cell)
-
-  # Check if merge columns exist in the data (exact match)
-  missing_soma <- setdiff(merge_cols_soma, soma_cols)
-  missing_cell <- setdiff(merge_cols_cell, cell_cols)
-
-  # Try case-insensitive matching if columns are missing
-  if (length(missing_soma) > 0) {
-    found_soma <- character()
-    for (col in missing_soma) {
-      matches <- grep(paste0("^", col, "$"), soma_cols, ignore.case = TRUE, value = TRUE)
-      if (length(matches) > 0) {
-        found_soma <- c(found_soma, matches[1])
-        log_msg(sprintf("  Note: Using case-insensitive match for '%s' -> '%s'", col, matches[1]))
-      }
-    }
-
-    # Update merge columns with actual names
-    if (length(found_soma) > 0) {
-      for (i in seq_along(merge_cols_soma)) {
-        if (merge_cols_soma[i] %in% missing_soma) {
-          idx <- which(missing_soma == merge_cols_soma[i])
-          if (idx <= length(found_soma)) {
-            merge_cols_soma[i] <- found_soma[idx]
-          }
+  adjust_colnames <- function(df, target_cols) {
+    for (i in seq_along(target_cols)) {
+      target <- target_cols[i]
+      if (!target %in% colnames(df)) {
+        match_idx <- grep(paste0("^", target, "$"), colnames(df), ignore.case = TRUE)
+        if (length(match_idx) == 1) {
+          colnames(df)[match_idx] <- target
         }
       }
-      missing_soma <- setdiff(merge_cols_soma, soma_cols)
     }
+    return(df)
   }
 
-  if (length(missing_cell) > 0) {
-    found_cell <- character()
-    for (col in missing_cell) {
-      matches <- grep(paste0("^", col, "$"), cell_cols, ignore.case = TRUE, value = TRUE)
-      if (length(matches) > 0) {
-        found_cell <- c(found_cell, matches[1])
-        log_msg(sprintf("  Note: Using case-insensitive match for '%s' -> '%s'", col, matches[1]))
-      }
-    }
+  result$raw_soma <- adjust_colnames(result$raw_soma, merge_cols_soma)
+  result$raw_cell <- adjust_colnames(result$raw_cell, merge_cols_cell)
 
-    # Update merge columns with actual names
-    if (length(found_cell) > 0) {
-      for (i in seq_along(merge_cols_cell)) {
-        if (merge_cols_cell[i] %in% missing_cell) {
-          idx <- which(missing_cell == merge_cols_cell[i])
-          if (idx <= length(found_cell)) {
-            merge_cols_cell[i] <- found_cell[idx]
-          }
-        }
-      }
-      missing_cell <- setdiff(merge_cols_cell, cell_cols)
-    }
-  }
-
-  # Final check
-  missing_soma <- setdiff(merge_cols_soma, soma_cols)
-  missing_cell <- setdiff(merge_cols_cell, cell_cols)
-
+  missing_soma <- setdiff(merge_cols_soma, colnames(result$raw_soma))
+  missing_cell <- setdiff(merge_cols_cell, colnames(result$raw_cell))
   if (length(missing_soma) > 0) {
-    stop(sprintf("Missing merge columns in soma data: %s\nAvailable columns (first 20): %s",
-                 paste(missing_soma, collapse = ", "),
-                 paste(head(soma_cols, 20), collapse = ", ")))
+    stop(sprintf("Missing merge columns in soma data: %s", paste(missing_soma, collapse = ", ")))
   }
-
   if (length(missing_cell) > 0) {
-    stop(sprintf("Missing merge columns in cell data: %s\nAvailable columns (first 20): %s",
-                 paste(missing_cell, collapse = ", "),
-                 paste(head(cell_cols, 20), collapse = ", ")))
+    stop(sprintf("Missing merge columns in cell data: %s", paste(missing_cell, collapse = ", ")))
   }
 
-  log_msg(sprintf("  Using %d merge columns:", length(merge_cols_soma)))
-  for (i in seq_along(merge_cols_soma)) {
-    log_msg(sprintf("    Soma: %-30s  ->  Cell: %s",
-                    merge_cols_soma[i], merge_cols_cell[i]))
-  }
+  # ==========================================================================
+  # STEP 3: RENAME COLUMNS – ADD SUFFIX TO ALL COLUMNS
+  # ==========================================================================
+  log_msg("Step 3/8: Adding suffixes to all columns...")
 
-  # 3. RENAME COLUMNS ---------------------------------------------------------
-  log_msg("Step 3/7: Renaming columns...")
-
-  # Clean column names - remove AreaShape_ and add suffix
-  clean_and_suffix <- function(df, suffix) {
-    colnames(df) <- gsub("AreaShape_", "", colnames(df))
+  add_suffix_all <- function(df, suffix) {
     colnames(df) <- paste0(colnames(df), suffix)
     return(df)
   }
 
-  result$raw_soma <- clean_and_suffix(result$raw_soma, suffix_soma)
-  result$raw_cell <- clean_and_suffix(result$raw_cell, suffix_cell)
+  result$raw_soma <- add_suffix_all(result$raw_soma, suffix_soma)
+  result$raw_cell <- add_suffix_all(result$raw_cell, suffix_cell)
 
-  # Update merge column names with suffixes
-  merge_cols_soma_suffix <- paste0(merge_cols_soma, suffix_soma)
-  merge_cols_cell_suffix <- paste0(merge_cols_cell, suffix_cell)
+  merge_cols_soma_suffixed <- paste0(merge_cols_soma, suffix_soma)
+  merge_cols_cell_suffixed <- paste0(merge_cols_cell, suffix_cell)
 
-  # 4. MERGE DATA -------------------------------------------------------------
-  log_msg("Step 4/7: Merging soma and cell data...")
+  # ==========================================================================
+  # STEP 4: MERGE DATA
+  # ==========================================================================
+  log_msg("Step 4/8: Merging soma and cell data...")
 
-  # Check if suffixed merge columns exist
-  missing_soma_suffix <- setdiff(merge_cols_soma_suffix, colnames(result$raw_soma))
-  missing_cell_suffix <- setdiff(merge_cols_cell_suffix, colnames(result$raw_cell))
-
-  if (length(missing_soma_suffix) > 0) {
-    log_msg(sprintf("  Warning: Some suffixed merge columns not found in soma data: %s",
-                    paste(missing_soma_suffix, collapse = ", ")))
+  if (!all(merge_cols_cell_suffixed %in% colnames(result$raw_cell))) {
+    stop("Suffixed merge columns not found in cell data.")
+  }
+  if (!all(merge_cols_soma_suffixed %in% colnames(result$raw_soma))) {
+    stop("Suffixed merge columns not found in soma data.")
   }
 
-  if (length(missing_cell_suffix) > 0) {
-    log_msg(sprintf("  Warning: Some suffixed merge columns not found in cell data: %s",
-                    paste(missing_cell_suffix, collapse = ", ")))
-  }
-
-  # Use only existing columns for merging
-  existing_soma_suffix <- intersect(merge_cols_soma_suffix, colnames(result$raw_soma))
-  existing_cell_suffix <- intersect(merge_cols_cell_suffix, colnames(result$raw_cell))
-
-  if (length(existing_soma_suffix) == 0 || length(existing_cell_suffix) == 0) {
-    stop("No valid merge columns found after adding suffixes")
-  }
-
-  # Merge data
   result$merged_data <- merge(
     result$raw_cell, result$raw_soma,
-    by.x = existing_cell_suffix,
-    by.y = existing_soma_suffix,
+    by.x = merge_cols_cell_suffixed,
+    by.y = merge_cols_soma_suffixed,
     all = TRUE
   )
 
   log_msg(sprintf("  Merged data: %d rows, %d columns",
                   nrow(result$merged_data), ncol(result$merged_data)))
 
-  # 5. CLEAN COLUMN NAMES -----------------------------------------------------
-  log_msg("Step 5/7: Cleaning column names...")
+  # ==========================================================================
+  # STEP 5: CLEAN COLUMN NAMES (remove common prefixes)
+  # ==========================================================================
+  log_msg("Step 5/8: Cleaning column names...")
 
-  # Remove prefixes from column names
-  colnames(result$merged_data) <- gsub("Intensity_", "", colnames(result$merged_data))
-  colnames(result$merged_data) <- gsub("Location_", "", colnames(result$merged_data))
-  colnames(result$merged_data) <- gsub("Neighbors_", "", colnames(result$merged_data))
+  colnames(result$merged_data) <- gsub("^AreaShape_", "", colnames(result$merged_data))
+  colnames(result$merged_data) <- gsub("^Intensity_", "", colnames(result$merged_data))
+  colnames(result$merged_data) <- gsub("^Location_", "", colnames(result$merged_data))
+  colnames(result$merged_data) <- gsub("^Neighbors_", "", colnames(result$merged_data))
+  colnames(result$merged_data) <- gsub("^Texture_", "", colnames(result$merged_data))
 
-  # 6. FILTER COLUMNS ---------------------------------------------------------
-  log_msg("Step 6/7: Filtering columns...")
+  # ==========================================================================
+  # STEP 5.5: RENAME SPECIFIC SKELETON COLUMNS (BEFORE FILTERING)
+  # ==========================================================================
+  log_msg("Step 5.5/8: Renaming specific skeleton columns...")
 
-  # Remove columns matching unwanted patterns
+  rename_mapping <- list(
+    # Old skeleton column names -> new names
+    "ObjectSkeleton_NumberBranchEnds_MorphologicalSkeleton_Iba_soma" = "Endpoints",
+    "ObjectSkeleton_NumberNonTrunkBranches_MorphologicalSkeleton_Iba_soma" = "Non_Trunk_Branch",
+    "ObjectSkeleton_NumberTrunks_MorphologicalSkeleton_Iba_soma" = "Trunk_Branch",
+    "ObjectSkeleton_TotalObjectSkeletonLength_MorphologicalSkeleton_Iba_soma" = "Skeleton_Length"
+  )
+
+  # Apply renaming
+  for (old_name in names(rename_mapping)) {
+    if (old_name %in% colnames(result$merged_data)) {
+      # Store the new name to use later in metadata exclusions
+      new_name <- rename_mapping[[old_name]]
+      colnames(result$merged_data)[colnames(result$merged_data) == old_name] <- new_name
+      log_msg(sprintf("  Renamed '%s' to '%s'", old_name, new_name))
+    }
+  }
+
+  # ==========================================================================
+  # STEP 6: FILTER COLUMNS
+  # ==========================================================================
+  log_msg("Step 6/8: Filtering columns...")
+
+  # Remove columns matching remove_patterns
   pattern_regex <- paste(remove_patterns, collapse = "|")
-  cols_to_keep <- !grepl(pattern_regex, colnames(result$merged_data))
+  cols_to_keep <- !grepl(pattern_regex, colnames(result$merged_data), ignore.case = TRUE)
   result$filtered_data <- result$merged_data[, cols_to_keep, drop = FALSE]
 
-  # Additional specific columns to remove
+  # ---- REMOVE ALL UNWANTED COORDINATE COLUMNS (_X_, _Y_, _Z_) ----
+  coord_pattern <- "_(X|Y|Z)_"
+  coord_cols_to_remove <- grep(coord_pattern, colnames(result$filtered_data),
+                               ignore.case = TRUE, value = TRUE)
+  coord_cols_to_keep <- intersect(coordinate_cols, colnames(result$filtered_data))
+  coord_cols_to_remove <- setdiff(coord_cols_to_remove, coord_cols_to_keep)
+
+  if (length(coord_cols_to_remove) > 0) {
+    result$filtered_data <- result$filtered_data[, !colnames(result$filtered_data) %in% coord_cols_to_remove, drop = FALSE]
+    log_msg(sprintf("  Removed %d unwanted coordinate columns (kept only: %s)",
+                    length(coord_cols_to_remove),
+                    paste(coord_cols_to_keep, collapse = ", ")))
+  }
+
+  # Remove additional unwanted columns (these are always removed)
   columns_to_remove <- c(
     "Center_X_soma", "Center_Z_soma", "Center_Y_soma",
     "Center_X_cell", "Center_Z_cell", "Center_Y_cell",
-    "Children_Cell_Iba_Count_soma", "MADOG_Iba_cell",
-    "MaxX_OG_Iba_cell", "MaxY_OG_Iba_cell", "MaxZ_OG_Iba_cell",
-    "AngleBetweenExpanded_soma", "BoundingBoxMaximum_X_soma",
-    "BoundingBoxMaximum_Y_soma", "BoundingBoxMinimum_X_soma",
-    "BoundingBoxMinimum_Y_soma", "BoundingBoxMaximum_X_cell",
-    "BoundingBoxMaximum_Y_cell", "BoundingBoxMinimum_X_cell",
-    "BoundingBoxMinimum_Y_cell", "EulerNumber_cell", "EulerNumber_soma",
-    "Extent_cell", "Extent_soma", "Orientation_cell", "Orientation_soma",
+    "MADOG_Iba_cell", "MaxX_OG_Iba_cell", "MaxY_OG_Iba_cell", "MaxZ_OG_Iba_cell",
     "MaxZ_OG_Iba_soma", "MaxY_OG_Iba_soma", "MaxX_OG_Iba_soma",
-    "Center_Y_cell.1", "Center_X_cell.1", "Number_Object_Number_soma"
+    "Number_Object_Number_soma"
   )
-
-  # Convert to appropriate suffixes
-  columns_to_remove_with_suffixes <- c(
-    paste0(columns_to_remove, suffix_soma),
-    paste0(columns_to_remove, suffix_cell),
-    columns_to_remove
-  )
-
-  # Only remove if they exist
-  existing_to_remove <- intersect(columns_to_remove_with_suffixes, colnames(result$filtered_data))
+  existing_to_remove <- intersect(columns_to_remove, colnames(result$filtered_data))
   if (length(existing_to_remove) > 0) {
     result$filtered_data <- result$filtered_data[, !colnames(result$filtered_data) %in% existing_to_remove, drop = FALSE]
-    log_msg(sprintf("  Removed %d unwanted columns", length(existing_to_remove)))
   }
 
-  # 6A. RENAME SPECIFIC COLUMNS WITH FLEXIBLE MATCHING ------------------------
-  log_msg("Step 6A/7: Renaming specific columns...")
+  # ==========================================================================
+  # STEP 6.5: DETECT IMAGE PATHS AND DIMENSIONS (using merged_data)
+  # ==========================================================================
+  log_msg("Step 6.5/8: Detecting image paths and dimensions...")
 
-  # Define target new names
-  target_names <- c(
-    "Branch_Ends" = "ObjectSkeleton_NumberBranchEnds_MorphologicalSkeleton_Iba",
-    "Non_Trunk_Branch" = "ObjectSkeleton_NumberNonTrunkBranches_MorphologicalSkeleton_Iba",
-    "Trunk_Branch" = "ObjectSkeleton_NumberTrunks_MorphologicalSkeleton_Iba",
-    "Skeleton_Length" = "ObjectSkeleton_TotalObjectSkeletonLength_MorphologicalSkeleton_Iba"
-  )
+  all_cols <- colnames(result$merged_data)
 
-  # Common variations to try
-  variations <- list(
-    "Branch_Ends" = c(
-      "ObjectSkeleton.*NumberBranchEnds.*",
-      "NumberBranchEnds.*",
-      "BranchEnds.*",
-      "Branch_Ends.*"
-    ),
-    "Non_Trunk_Branch" = c(
-      "ObjectSkeleton.*NumberNonTrunkBranches.*",
-      "NumberNonTrunkBranches.*",
-      "NonTrunkBranches.*",
-      "Non_Trunk_Branch.*"
-    ),
-    "Trunk_Branch" = c(
-      "ObjectSkeleton.*NumberTrunks.*",
-      "NumberTrunks.*",
-      "Trunks.*",
-      "Trunk_Branch.*"
-    ),
-    "Skeleton_Length" = c(
-      "ObjectSkeleton.*TotalObjectSkeletonLength.*",
-      "TotalObjectSkeletonLength.*",
-      "SkeletonLength.*",
-      "Skeleton_Length.*"
+  # ---- Image path detection ----
+  path_cols <- grep(paste0("^", image_column_patterns[1]), all_cols, value = TRUE, ignore.case = TRUE)
+  file_cols <- grep(paste0("^", image_column_patterns[2]), all_cols, value = TRUE, ignore.case = TRUE)
+
+  if (!is.null(image_path)) {
+    if (!file.exists(image_path)) {
+      warning(sprintf("Manual image_path '%s' does not exist.", image_path))
+    }
+    result$images <- list(
+      full_path = image_path,
+      path_name = NA,
+      file_name = basename(image_path),
+      image_number = NA
     )
-  )
-
-  renamed_count <- 0
-  all_cols <- colnames(result$filtered_data)
-
-  # Try to rename each target
-  for (new_name in names(target_names)) {
-    renamed <- FALSE
-
-    # First try exact match with suffix
-    exact_pattern <- paste0("^", target_names[new_name], ".*", suffix_soma, "$")
-    exact_matches <- grep(exact_pattern, all_cols, ignore.case = TRUE, value = TRUE)
-
-    if (length(exact_matches) > 0) {
-      old_name <- exact_matches[1]
-      colnames(result$filtered_data)[colnames(result$filtered_data) == old_name] <- new_name
-      log_msg(sprintf("  Exact rename: %s -> %s", old_name, new_name))
-      renamed <- TRUE
-      renamed_count <- renamed_count + 1
+    log_msg(sprintf("  Using manual image path: %s", image_path))
+  } else if (length(path_cols) > 0 && length(file_cols) > 0) {
+    get_suffix <- function(col, prefix) {
+      suffix <- sub(paste0("^", prefix, "_?"), "", col, ignore.case = TRUE)
+      if (suffix == col) suffix <- ""
+      return(suffix)
     }
+    path_suffixes <- sapply(path_cols, function(x) get_suffix(x, image_column_patterns[1]))
+    file_suffixes <- sapply(file_cols, function(x) get_suffix(x, image_column_patterns[2]))
+    common_suffix <- intersect(path_suffixes, file_suffixes)
 
-    # If no exact match, try variations
-    if (!renamed) {
-      for (pattern in variations[[new_name]]) {
-        # Add suffix to pattern
-        pattern_with_suffix <- paste0(pattern, ".*", suffix_soma, "$")
-        matches <- grep(pattern_with_suffix, all_cols, ignore.case = TRUE, value = TRUE)
+    if (length(common_suffix) > 0) {
+      suffix <- common_suffix[1]
+      path_col <- path_cols[which(path_suffixes == suffix)[1]]
+      file_col <- file_cols[which(file_suffixes == suffix)[1]]
 
-        if (length(matches) > 0) {
-          old_name <- matches[1]
-          colnames(result$filtered_data)[colnames(result$filtered_data) == old_name] <- new_name
-          log_msg(sprintf("  Pattern rename: %s -> %s", old_name, new_name))
-          renamed <- TRUE
-          renamed_count <- renamed_count + 1
-          break
-        }
-      }
-    }
+      path_vals <- result$merged_data[[path_col]]
+      file_vals <- result$merged_data[[file_col]]
+      full_paths <- file.path(path_vals, file_vals)
+      unique_paths <- unique(full_paths)
 
-    # If still not found, try without suffix
-    if (!renamed) {
-      for (pattern in variations[[new_name]]) {
-        matches <- grep(pattern, all_cols, ignore.case = TRUE, value = TRUE)
-        if (length(matches) > 0 && grepl(suffix_soma, matches[1])) {
-          old_name <- matches[1]
-          colnames(result$filtered_data)[colnames(result$filtered_data) == old_name] <- new_name
-          log_msg(sprintf("  Generic rename: %s -> %s", old_name, new_name))
-          renamed <- TRUE
-          renamed_count <- renamed_count + 1
-          break
-        }
-      }
-    }
-  }
-
-  if (renamed_count == 0 && verbose) {
-    log_msg("  No skeleton/branch columns found to rename. Available columns containing 'Skeleton' or 'Branch':")
-    relevant_cols <- grep("Skeleton|Branch", all_cols, ignore.case = TRUE, value = TRUE)
-    if (length(relevant_cols) > 0) {
-      for (col in relevant_cols) {
-        log_msg(sprintf("    - %s", col))
+      if (length(unique_paths) == 1) {
+        result$images <- list(
+          full_path = unique_paths[1],
+          path_name = unique(path_vals)[1],
+          file_name = unique(file_vals)[1],
+          image_number = NA
+        )
+        log_msg(sprintf("  Detected single image: %s", unique_paths[1]))
+      } else {
+        result$images <- list(
+          unique_paths = unique_paths,
+          path_column = path_col,
+          file_column = file_col,
+          full_paths_per_cell = full_paths,
+          default_path = unique_paths[1]
+        )
+        log_msg(sprintf("  Detected %d unique images. Use 'image_number' in PlotImageSpatial.", length(unique_paths)))
       }
     } else {
-      log_msg("    None found")
+      warning("Could not pair PathName and FileName columns.")
     }
   } else {
-    log_msg(sprintf("  Successfully renamed %d columns", renamed_count))
+    warning("No PathName or FileName columns found for image detection.")
   }
 
-  # 7. COMPUTE DERIVED FEATURES -----------------------------------------------
-  if (compute_features) {
-    log_msg("Step 7/7: Computing derived features...")
+  # ---- Image dimension detection ----
+  width_cols <- grep("^Width_", all_cols, value = TRUE, ignore.case = TRUE)
+  height_cols <- grep("^Height_", all_cols, value = TRUE, ignore.case = TRUE)
 
-    # Initialize computed features dataframe
+  img_width <- NULL
+  img_height <- NULL
+  if (length(width_cols) > 0 && length(height_cols) > 0) {
+    get_suffix <- function(col) {
+      parts <- strsplit(col, "_")[[1]]
+      if (length(parts) > 1) paste(parts[-1], collapse = "_") else ""
+    }
+    w_suffixes <- sapply(width_cols, get_suffix)
+    h_suffixes <- sapply(height_cols, get_suffix)
+    common <- intersect(w_suffixes, h_suffixes)
+    if (length(common) > 0) {
+      suffix <- common[1]
+      w_col <- width_cols[which(w_suffixes == suffix)[1]]
+      h_col <- height_cols[which(h_suffixes == suffix)[1]]
+      img_width <- unique(result$merged_data[[w_col]])[1]
+      img_height <- unique(result$merged_data[[h_col]])[1]
+      log_msg(sprintf("  Detected image dimensions: %d × %d pixels", img_width, img_height))
+    }
+  }
+
+  if (!is.null(result$images)) {
+    result$images$width <- img_width
+    result$images$height <- img_height
+  } else {
+    result$images <- list(width = img_width, height = img_height)
+  }
+
+  # ==========================================================================
+  # STEP 6.6: APPLY SCALE BAR CONVERSION (DO NOT SCALE COORDINATES)
+  # ==========================================================================
+  if (!is.null(scale_bar)) {
+    log_msg("Step 6.6/8: Applying scale bar conversion...")
+
+    length_patterns <- c("Perimeter", "Diameter", "Length", "Width",
+                         "MajorAxisLength", "MinorAxisLength",
+                         "MaxFeretDiameter", "MinFeretDiameter",
+                         "Radius", "Distance", "Skeleton_Length")
+    area_patterns <- c("Area", "Cyto_Area")
+
+    length_cols <- grep(paste(length_patterns, collapse = "|"),
+                        colnames(result$filtered_data),
+                        ignore.case = TRUE, value = TRUE)
+    area_cols <- grep(paste(area_patterns, collapse = "|"),
+                      colnames(result$filtered_data),
+                      ignore.case = TRUE, value = TRUE)
+
+    coord_pattern <- paste(coordinate_cols, collapse = "|")
+    length_cols <- setdiff(length_cols, grep(coord_pattern, length_cols, value = TRUE))
+
+    if (length(length_cols) > 0) {
+      for (col in length_cols) {
+        result$filtered_data[[col]] <- result$filtered_data[[col]] * scale_bar
+      }
+      log_msg(sprintf("  Scaled %d length/distance columns (× %.4f)",
+                      length(length_cols), scale_bar))
+    }
+
+    if (length(area_cols) > 0) {
+      scale_area <- scale_bar^2
+      for (col in area_cols) {
+        result$filtered_data[[col]] <- result$filtered_data[[col]] * scale_area
+      }
+      log_msg(sprintf("  Scaled %d area columns (× %.6f)",
+                      length(area_cols), scale_area))
+    }
+
+    log_msg("  Coordinate columns remain in pixels (not scaled)")
+  }
+
+  # ==========================================================================
+  # STEP 7: COMPUTE DERIVED FEATURES
+  # ==========================================================================
+  if (compute_features) {
+    log_msg("Step 7/8: Computing derived features...")
+
     computed <- data.frame(row.names = 1:nrow(result$filtered_data))
 
-    # Helper function to get column name with suffix
-    get_col <- function(base_name, suffix) {
-      col_name <- paste0(base_name, suffix)
-      if (col_name %in% colnames(result$filtered_data)) {
-        return(col_name)
-      }
-      # Try without suffix
-      if (base_name %in% colnames(result$filtered_data)) {
-        return(base_name)
-      }
-      return(NULL)
+    if ("Perimeter_cell" %in% colnames(result$filtered_data) &&
+        "Area_cell" %in% colnames(result$filtered_data)) {
+      computed$RI <- (result$filtered_data$Perimeter_cell / result$filtered_data$Area_cell) /
+        (2 * sqrt(pi / result$filtered_data$Area_cell))
     }
 
-    # 1. Ramification Index (RI)
-    perimeter_col <- get_col("Perimeter", suffix_cell)
-    area_cell_col <- get_col("Area", suffix_cell)
-
-    if (!is.null(perimeter_col) && !is.null(area_cell_col)) {
-      computed$RI <- (result$filtered_data[[perimeter_col]] / result$filtered_data[[area_cell_col]]) /
-        (2 * sqrt(pi / result$filtered_data[[area_cell_col]]))
-      log_msg("  Computed: RI")
-    } else {
-      warning("Missing columns for RI calculation")
+    if ("Area_cell" %in% colnames(result$filtered_data) &&
+        "Area_soma" %in% colnames(result$filtered_data)) {
+      computed$area_ratio <- result$filtered_data$Area_cell / result$filtered_data$Area_soma
     }
 
-    # 2. Area ratio (cell to soma)
-    area_soma_col <- get_col("Area", suffix_soma)
-    if (!is.null(area_cell_col) && !is.null(area_soma_col)) {
-      computed$area_ratio <- result$filtered_data[[area_cell_col]] / result$filtered_data[[area_soma_col]]
-      log_msg("  Computed: area_ratio")
+    if ("MaxFeretDiameter_cell" %in% colnames(result$filtered_data) &&
+        "MinFeretDiameter_cell" %in% colnames(result$filtered_data)) {
+      computed$Length_Width_Ratio_cell <- result$filtered_data$MaxFeretDiameter_cell /
+        result$filtered_data$MinFeretDiameter_cell
     }
 
-    # 3. Length to Width Ratio
-    max_feret_cell <- get_col("MaxFeretDiameter", suffix_cell)
-    min_feret_cell <- get_col("MinFeretDiameter", suffix_cell)
-    max_feret_soma <- get_col("MaxFeretDiameter", suffix_soma)
-    min_feret_soma <- get_col("MinFeretDiameter", suffix_soma)
-
-    if (!is.null(max_feret_cell) && !is.null(min_feret_cell)) {
-      computed$Length_Width_Ratio_cell <- result$filtered_data[[max_feret_cell]] /
-        result$filtered_data[[min_feret_cell]]
-      log_msg("  Computed: Length_Width_Ratio_cell")
+    if ("MajorAxisLength_cell" %in% colnames(result$filtered_data) &&
+        "MinorAxisLength_cell" %in% colnames(result$filtered_data)) {
+      computed$Aspect_Ratio_cell <- result$filtered_data$MajorAxisLength_cell /
+        result$filtered_data$MinorAxisLength_cell
     }
 
-    if (!is.null(max_feret_soma) && !is.null(min_feret_soma)) {
-      computed$Length_Width_Ratio_soma <- result$filtered_data[[max_feret_soma]] /
-        result$filtered_data[[min_feret_soma]]
-      log_msg("  Computed: Length_Width_Ratio_soma")
-    }
-
-    # 4. Aspect Ratio
-    major_axis_cell <- get_col("MajorAxisLength", suffix_cell)
-    minor_axis_cell <- get_col("MinorAxisLength", suffix_cell)
-    major_axis_soma <- get_col("MajorAxisLength", suffix_soma)
-    minor_axis_soma <- get_col("MinorAxisLength", suffix_soma)
-
-    if (!is.null(major_axis_cell) && !is.null(minor_axis_cell)) {
-      computed$Aspect_Ratio_cell <- result$filtered_data[[major_axis_cell]] /
-        result$filtered_data[[minor_axis_cell]]
-      log_msg("  Computed: Aspect_Ratio_cell")
-    }
-
-    if (!is.null(major_axis_soma) && !is.null(minor_axis_soma)) {
-      computed$Aspect_Ratio_soma <- result$filtered_data[[major_axis_soma]] /
-        result$filtered_data[[minor_axis_soma]]
-      log_msg("  Computed: Aspect_Ratio_soma")
-    }
-
-    # 5. Total Branches
-    if ("Non_Trunk_Branch" %in% colnames(result$filtered_data) &&
-        "Trunk_Branch" %in% colnames(result$filtered_data)) {
-      computed$Total_Branch <- result$filtered_data$Non_Trunk_Branch +
-        result$filtered_data$Trunk_Branch
-      log_msg("  Computed: Total_Branch")
-    }
-
-    # 6. Cytoplasmic Area
-    if (!is.null(area_cell_col) && !is.null(area_soma_col)) {
-      computed$Cyto_Area <- result$filtered_data[[area_cell_col]] - result$filtered_data[[area_soma_col]]
-      log_msg("  Computed: Cyto_Area")
+    if ("Area_cell" %in% colnames(result$filtered_data) &&
+        "Area_soma" %in% colnames(result$filtered_data)) {
+      computed$Cyto_Area <- result$filtered_data$Area_cell - result$filtered_data$Area_soma
     }
 
     result$object$computed_features <- computed
-    log_msg(sprintf("  Total computed %d derived features", ncol(computed)))
+    log_msg(sprintf("  Computed %d derived features", ncol(computed)))
   }
 
-  # 8. CREATE MICROFACEV2 OBJECT ----------------------------------------------
-  log_msg("Creating MicroFaceV2 object...")
+  # ==========================================================================
+  # STEP 8: CREATE MICROFACEV2 OBJECT
+  # ==========================================================================
+  log_msg("Step 8/8: Creating MicroFaceV2 object structure...")
 
-  # FIRST: Identify metadata columns that actually exist
-  all_cols <- colnames(result$filtered_data)
+  all_colnames <- colnames(result$filtered_data)
 
-  # Identify potential metadata columns
-  metadata_candidates <- character()
+  # ---- Identify metadata columns ----
+  # We will exclude the renamed skeleton columns from metadata (they are now in data)
+  exclude_from_metadata <- c("Endpoints", "Non_Trunk_Branch", "Trunk_Branch", "Skeleton_Length")
 
-  # 1. Merge columns (with suffixes)
-  metadata_candidates <- c(metadata_candidates,
-                           intersect(merge_cols_cell_suffix, all_cols),
-                           intersect(merge_cols_soma_suffix, all_cols))
+  # Include: Metadata_*, ImageNumber, ObjectNumber, FileName, PathName, Width, Height
+  metadata_cols <- grep("Metadata_", all_colnames, ignore.case = TRUE, value = TRUE)
 
-  # 2. Number columns
-  number_cols <- grep("Number", all_cols, ignore.case = TRUE, value = TRUE)
-  metadata_candidates <- c(metadata_candidates, number_cols)
+  id_patterns <- c("ImageNumber", "ObjectNumber", "FileName", "PathName", "Width", "Height")
+  for (pat in id_patterns) {
+    pat_cols <- grep(paste0("^", pat), all_colnames, ignore.case = TRUE, value = TRUE)
+    metadata_cols <- c(metadata_cols, pat_cols)
+  }
 
-  # 3. FileName columns
-  filename_cols <- grep("FileName", all_cols, ignore.case = TRUE, value = TRUE)
-  metadata_candidates <- c(metadata_candidates, filename_cols)
-
-  # 4. PathName columns
-  pathname_cols <- grep("PathName", all_cols, ignore.case = TRUE, value = TRUE)
-  metadata_candidates <- c(metadata_candidates, pathname_cols)
-
-  # 5. Coordinates if requested
+  # Add coordinates if requested
   if (keep_coordinates) {
-    # Try exact matches first
-    existing_coords <- intersect(coordinate_cols, all_cols)
-    if (length(existing_coords) == 0) {
-      # Try pattern matching
-      coord_patterns <- c("Center", "X", "Y", "Z", "Location")
-      coord_cols <- unique(unlist(sapply(coord_patterns, function(p) {
-        grep(p, all_cols, ignore.case = TRUE, value = TRUE)
-      })))
-      metadata_candidates <- c(metadata_candidates, coord_cols)
-    } else {
-      metadata_candidates <- c(metadata_candidates, existing_coords)
-    }
+    existing_coords <- intersect(coordinate_cols, all_colnames)
+    metadata_cols <- c(metadata_cols, existing_coords)
   }
 
-  # Remove duplicates and ensure columns exist
-  metadata_cols <- unique(metadata_candidates)
-  metadata_cols <- intersect(metadata_cols, all_cols)
+  # Add columns containing "Number" (cell counts, etc.) EXCEPT the excluded ones
+  number_cols <- grep("Number", all_colnames, ignore.case = TRUE, value = TRUE)
+  # Remove the excluded ones
+  number_cols <- setdiff(number_cols, exclude_from_metadata)
 
-  # Create metadata dataframe
-  if (length(metadata_cols) > 0) {
-    result$object$metadata <- result$filtered_data[, metadata_cols, drop = FALSE]
-    log_msg(sprintf("  Metadata: %d columns", length(metadata_cols)))
-  } else {
-    # Create empty metadata with row names
-    result$object$metadata <- data.frame(row.names = 1:nrow(result$filtered_data))
-    log_msg("  Warning: No metadata columns identified")
-  }
+  metadata_cols <- c(metadata_cols, number_cols)
 
-  # Create data dataframe (everything except metadata)
-  data_cols <- setdiff(all_cols, metadata_cols)
+  metadata_cols <- unique(metadata_cols)
 
-  if (length(data_cols) > 0) {
-    result$object$data <- result$filtered_data[, data_cols, drop = FALSE]
-    log_msg(sprintf("  Feature data: %d columns", length(data_cols)))
-  } else {
-    result$object$data <- data.frame(row.names = 1:nrow(result$filtered_data))
-    log_msg("  Warning: No feature columns identified")
-  }
+  existing_metadata <- intersect(metadata_cols, all_colnames)
+  result$object$metadata <- result$filtered_data[, existing_metadata, drop = FALSE]
 
-  # Add computed features to data if they exist
-  if (!is.null(result$object$computed_features) && ncol(result$object$computed_features) > 0) {
+  data_cols <- setdiff(all_colnames, existing_metadata)
+  result$object$data <- result$filtered_data[, data_cols, drop = FALSE]
+
+  if (!is.null(result$object$computed_features)) {
     result$object$data <- cbind(result$object$data, result$object$computed_features)
-    log_msg("  Added computed features to feature data")
   }
 
-  # Create assay matrix (numeric data only, scaled)
+  # Create assay matrix
   numeric_cols <- sapply(result$object$data, is.numeric)
-
   if (sum(numeric_cols) > 0) {
     assay_data <- as.matrix(result$object$data[, numeric_cols, drop = FALSE])
-
-    # Remove columns with zero variance or all NA
     col_var <- apply(assay_data, 2, var, na.rm = TRUE)
     keep_vars <- col_var > 0 & !is.na(col_var)
-
-    if (sum(keep_vars) > 0) {
-      assay_data <- assay_data[, keep_vars, drop = FALSE]
-      # Scale the data (centered and scaled)
+    assay_data <- assay_data[, keep_vars, drop = FALSE]
+    if (ncol(assay_data) > 0) {
       result$object$assay <- scale(assay_data)
-      log_msg(sprintf("  Assay matrix: %d cells × %d scaled features",
-                      nrow(result$object$assay), ncol(result$object$assay)))
     } else {
       result$object$assay <- matrix(nrow = nrow(assay_data), ncol = 0)
-      warning("No numeric columns with variance > 0 found for assay matrix")
     }
   } else {
     result$object$assay <- matrix(nrow = nrow(result$object$data), ncol = 0)
-    warning("No numeric columns found for assay matrix")
   }
 
-  # Create feature information
-  result$object$feature_info <- data.frame(
-    feature_name = colnames(result$object$data),
-    feature_type = "original",
-    is_computed = colnames(result$object$data) %in%
-      if (!is.null(result$object$computed_features))
-        colnames(result$object$computed_features) else character(0),
-    is_numeric = sapply(result$object$data, is.numeric),
-    stringsAsFactors = FALSE
-  )
+  # Reorder metadata columns
+  metadata_prefix_cols <- grep("Metadata_", colnames(result$object$metadata),
+                               ignore.case = TRUE, value = TRUE)
+  char_cols <- names(result$object$metadata)[sapply(result$object$metadata,
+                                                    function(x) is.character(x) || is.factor(x))]
+  char_cols <- setdiff(char_cols, metadata_prefix_cols)
+  coord_cols <- grep("Center|X|Y|Z", names(result$object$metadata),
+                     value = TRUE, ignore.case = TRUE)
+  num_cols <- names(result$object$metadata)[sapply(result$object$metadata, is.numeric)]
+  num_cols <- setdiff(num_cols, c(coord_cols, metadata_prefix_cols, char_cols))
 
-  # Mark renamed columns
-  renamed_cols <- c("Branch_Ends", "Non_Trunk_Branch", "Trunk_Branch", "Skeleton_Length")
-  result$object$feature_info$feature_type <- ifelse(
-    result$object$feature_info$feature_name %in% renamed_cols,
-    "renamed",
-    result$object$feature_info$feature_type
-  )
+  new_order <- c(metadata_prefix_cols, char_cols, coord_cols, num_cols)
+  new_order <- new_order[new_order %in% colnames(result$object$metadata)]
+  result$object$metadata <- result$object$metadata[, new_order, drop = FALSE]
 
-  # 9. ADD USER METADATA IF PROVIDED ------------------------------------------
-  if (!is.null(metadata)) {
-    log_msg("Adding user metadata...")
-
-    # Handle metadata provided as column names
-    if (is.character(metadata) && all(metadata %in% colnames(result$object$data))) {
-      # Move specified columns from data to metadata
-      cols_to_move <- intersect(metadata, colnames(result$object$data))
-      if (length(cols_to_move) > 0) {
-        result$object$metadata <- cbind(result$object$metadata,
-                                        result$object$data[, cols_to_move, drop = FALSE])
-        result$object$data <- result$object$data[, !colnames(result$object$data) %in% cols_to_move, drop = FALSE]
-        log_msg(sprintf("  Moved %d columns from data to metadata: %s",
-                        length(cols_to_move), paste(cols_to_move, collapse = ", ")))
-      }
-    }
-  }
-
-  # 10. REORDER METADATA COLUMNS ----------------------------------------------
-  if (ncol(result$object$metadata) > 0) {
-    char_cols <- names(result$object$metadata)[sapply(result$object$metadata,
-                                                      function(x) is.character(x) || is.factor(x))]
-    coord_cols <- grep("Center|X|Y|Z|Location", names(result$object$metadata),
-                       value = TRUE, ignore.case = TRUE)
-    num_cols <- names(result$object$metadata)[sapply(result$object$metadata, is.numeric)]
-    num_cols <- setdiff(num_cols, coord_cols)
-
-    # Remove duplicates
-    char_cols <- unique(char_cols)
-    coord_cols <- unique(coord_cols)
-    num_cols <- unique(num_cols)
-
-    # Create new order
-    new_order <- c(char_cols, coord_cols, num_cols)
-    new_order <- new_order[new_order %in% colnames(result$object$metadata)]
-
-    # Reorder if we have columns
-    if (length(new_order) > 0) {
-      result$object$metadata <- result$object$metadata[, new_order, drop = FALSE]
-    }
-  }
-
-  # FINAL SUMMARY -------------------------------------------------------------
+  # Final summary
   log_msg("Processing complete!")
   log_msg(sprintf("  Total cells: %d", nrow(result$object$metadata)))
   log_msg(sprintf("  Metadata columns: %d", ncol(result$object$metadata)))
   log_msg(sprintf("  Feature columns: %d", ncol(result$object$data)))
-  log_msg(sprintf("  Number of merge columns used: %d", length(merge_cols_soma)))
-  log_msg(sprintf("  Suffixes used: soma='%s', cell='%s'", suffix_soma, suffix_cell))
-  if (!is.null(result$object$computed_features)) {
-    log_msg(sprintf("  Computed features: %d", ncol(result$object$computed_features)))
+  if (!is.null(scale_bar)) {
+    log_msg(sprintf("  Scale bar applied: 1 pixel = %.4f µm", scale_bar))
+    log_msg("  Coordinates remain in pixels (not scaled)")
+  }
+  if (!is.null(result$images$width) && !is.null(result$images$height)) {
+    log_msg(sprintf("  Image dimensions: %d × %d pixels", result$images$width, result$images$height))
   }
 
-  # Set class for S3 methods
   class(result) <- c("MicroFaceV2", "list")
-
   return(result)
-}
-
-#' Alias for ProcessCellprofilerData for backward compatibility
-#'
-#' @description This is an alias that calls ProcessCPDataMergeCol with default parameters
-#' to maintain backward compatibility with existing code.
-#'
-#' @param ... Arguments passed to ProcessCPDataMergeCol
-#'
-#' @export
-ProcessCellprofilerData <- function(...) {
-  # Set default merge columns for backward compatibility
-  ProcessCPDataMergeCol(...,
-                        merge_cols_soma = c("ImageNumber", "ObjectNumber", "FileName_OG_Iba"),
-                        merge_cols_cell = c("ImageNumber", "ObjectNumber", "FileName_OG_Iba"),
-                        suffix_soma = "_soma",
-                        suffix_cell = "_cell")
-}
-
-#' Get Available Columns from CellProfiler Files
-#'
-#' @description Helper function to explore column names in CellProfiler output files
-#' before processing. Useful for determining which columns to use for merging.
-#'
-#' @param soma_file Path to the soma measurements file
-#' @param cell_file Path to the cell measurements file
-#' @param n Number of column names to display for each file
-#'
-#' @return List with column names from soma and cell files
-#' @export
-GetCPColumns <- function(soma_file, cell_file, n = 50) {
-  if (!file.exists(soma_file)) {
-    stop(sprintf("Soma file not found: %s", soma_file))
-  }
-  if (!file.exists(cell_file)) {
-    stop(sprintf("Cell file not found: %s", cell_file))
-  }
-
-  # Read just the headers
-  soma_cols <- names(readr::read_delim(soma_file, delim = "\t", n_max = 0))
-  cell_cols <- names(readr::read_delim(cell_file, delim = "\t", n_max = 0))
-
-  result <- list(
-    soma = soma_cols,
-    cell = cell_cols,
-    soma_count = length(soma_cols),
-    cell_count = length(cell_cols),
-    common = intersect(soma_cols, cell_cols)
-  )
-
-  cat("Column Summary:\n")
-  cat(sprintf("  Soma file: %d columns\n", length(soma_cols)))
-  cat(sprintf("  Cell file: %d columns\n", length(cell_cols)))
-  cat(sprintf("  Common columns: %d\n", length(result$common)))
-
-  if (n > 0) {
-    cat(sprintf("\nFirst %d soma columns:\n", min(n, length(soma_cols))))
-    print(head(soma_cols, n))
-
-    cat(sprintf("\nFirst %d cell columns:\n", min(n, length(cell_cols))))
-    print(head(cell_cols, n))
-
-    if (length(result$common) > 0) {
-      cat(sprintf("\nFirst %d common columns (potential merge candidates):\n",
-                  min(n, length(result$common))))
-      print(head(result$common, n))
-    }
-  }
-
-  invisible(result)
 }
