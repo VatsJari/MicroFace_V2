@@ -1,3 +1,7 @@
+Here is the **final README.md** file for your GitHub repository, with your username `VatsJari` inserted in all relevant places. Save this as `README.md` in the root of your package.
+
+---
+
 # MicroFaceV2
 
 **MicroFaceV2** is an R package for single‑cell morphology analysis of microglia and other cell types from CellProfiler output. It provides a complete workflow from data import to clustering, spatial visualisation, and biological interpretation.
@@ -26,7 +30,7 @@
 ```r
 # Install from GitHub
 if (!require("devtools")) install.packages("devtools")
-devtools::install_github("yourusername/MicroFaceV2")
+devtools::install_github("VatsJari/MicroFaceV2")
 ```
 
 Alternatively, install from source:
@@ -130,4 +134,40 @@ Contributions are welcome! Please submit issues and pull requests via GitHub.
 
 This project is licensed under the **GPL‑3** license. See the [LICENSE](LICENSE) file for details.
 
+
+
+## 📦 Package Structure
+
+```
+MicroFaceV2/
+├── R/
+│   ├── ProcessCellprofilerData.R
+│   ├── AddMetaData.R
+│   ├── CleanAssayMatrix.R
+│   ├── FilterOutliers.R
+│   ├── ApplyPCA.R
+│   ├── ApplyUMAP.R
+│   ├── ApplyTSNE.R
+│   ├── ClusterCells.R
+│   ├── MorphoEnrichment.R
+│   ├── PlotReductions.R
+│   ├── PlotSpatial.R
+│   ├── PlotImageSpatial.R
+│   ├── PlotProportions.R
+│   ├── GetReductions.R
+│   ├── GetAvailableColumns.R
+│   └── QuickLoad.R
+├── man/
+│   └── *.Rd
+├── vignettes/
+│   └── pixel_to_micron_conversion.Rmd
+├── DESCRIPTION
+├── NAMESPACE
+└── README.md
+```
+
 ---
+
+## 🙏 Acknowledgements
+
+This package was developed using R and relies on the excellent open‑source packages listed in the dependencies. We thank the CellProfiler team for their image analysis software.
